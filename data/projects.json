@@ -1,5 +1,29 @@
 [
   {
+    "slug": "push-to-registry",
+    "title": "push-to-registry",
+    "date": "2026",
+    "summary": "GitHub Action to push container images or manifests to registries (Dockerhub, GHCR, OpenShift). Supports podman push authentication, TLS verification, and digest tracking. Forked from redhat-actions/push-to-registry.",
+    "tags": ["TypeScript", "GitHub Actions", "Containers", "CI/CD"],
+    "url": "https://github.com/aardbol-actions/push-to-registry"
+  },
+  {
+    "slug": "karpenter-provider-upcloud",
+    "title": "UpCloud Karpenter Provider",
+    "date": "2026",
+    "summary": "Karpenter provider for UpCloud enabling just-in-time Kubernetes node autoscaling. Provisions UpCloud servers via cloud-init with kubeadm join, supports scale-from-zero, cost-aware bin-packing, and cached instance pricing.",
+    "tags": ["Go", "Kubernetes", "Karpenter", "UpCloud", "Autoscaling"],
+    "url": "https://github.com/upcloud-tools/karpenter-provider-upcloud"
+  },
+  {
+    "slug": "opentofu-provider-upcloud",
+    "title": "UpCloud OpenTofu Provider",
+    "date": "2026",
+    "summary": "OpenTofu community provider for managing UpCloud products (servers, storage, networking). Fork of the upstream Terraform provider to include missing features.",
+    "tags": ["Go", "OpenTofu", "Terraform", "UpCloud", "IaC"],
+    "url": "https://github.com/upcloud-tools/opentofu-provider-upcloud"
+  },
+  {
     "slug": "buildah-build",
     "title": "buildah-build",
     "date": "2026",
