@@ -1,5 +1,13 @@
 [
   {
+    "slug": "ansible-archive-zstd",
+    "title": "Ansible archive module: zstd support",
+    "date": "2026",
+    "summary": "Contribution to ansible-collections/community.general adding zstd compression support to the archive module. Unit tests, integration tests, and changelog included. All while meeting the repo's code quality standards.",
+    "tags": ["Python", "Ansible", "Linux"],
+    "url": "https://github.com/ansible-collections/community.general/pull/12497"
+  },
+  {
     "slug": "push-to-registry",
     "title": "push-to-registry",
     "date": "2026",
@@ -17,7 +25,7 @@
   },
   {
     "slug": "opentofu-provider-upcloud",
-    "title": "UpCloud OpenTofu Provider",
+    "title": "UpCloud OpenTofu Provider (archived)",
     "date": "2026",
     "summary": "OpenTofu community provider for managing UpCloud products (servers, storage, networking). Fork of the upstream Terraform provider to include missing features.",
     "tags": ["Go", "OpenTofu", "Terraform", "UpCloud", "IaC"],
@@ -51,7 +59,7 @@
     "slug": "upcloud-csi",
     "title": "UpCloud CSI Driver",
     "date": "2026",
-    "summary": "Kubernetes CSI driver for UpCloud Block Storage. Added online volume expansion, Helm chart with OCI publishing, snapshot support, Prometheus metrics, and hardened security.",
+    "summary": "Kubernetes CSI driver for UpCloud Block & File Storage. Added online volume expansion, File Storage support, Helm chart with OCI publishing, snapshot support, Prometheus metrics, and hardened security. Implemented latest CSI spec requirements.",
     "tags": ["Go", "Kubernetes", "CSI", "Helm", "Prometheus", "Storage"],
     "url": "https://github.com/upcloud-tools/upcloud-csi"
   },
