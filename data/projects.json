@@ -1,5 +1,13 @@
 [
   {
+    "slug": "opencode-server",
+    "title": "opencode-server",
+    "date": "2026",
+    "summary": "Hardened OpenCode server container image, optimized with buildah for minimal layers, with automated CI/CD for running it on a remote host or Kubernetes cluster. Multi-arch Alpine/Debian variants with signed images, Helm chart, and security hardening (non-root, tini, cosign keyless signing).",
+    "tags": ["Shell", "Containers", "Kubernetes", "Helm", "Security", "CI/CD", "buildah"],
+    "url": "https://github.com/aardbol/opencode-server"
+  },
+  {
     "slug": "ansible-archive-zstd",
     "title": "Ansible archive module: zstd support",
     "date": "2026",

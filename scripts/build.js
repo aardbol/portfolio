@@ -1,6 +1,7 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseFrontmatter, markdownToHtml } from './md.js';
 
 let hljs;
 try {
@@ -133,7 +134,20 @@ buildPage('index.html.tmpl', 'index.html', {
 console.log(`Built index.html with ${projects.length} project${projects.length !== 1 ? 's' : ''}.`);
 
 // Blog index + individual posts
-const posts = JSON.parse(readFileSync(resolve(root, 'data/blog.json'), 'utf-8'));
+const blogDir = resolve(root, 'data', 'blog');
+const posts = readdirSync(blogDir)
+  .filter((f) => f.endsWith('.md'))
+  .map((f) => {
+    const { meta, body } = parseFrontmatter(readFileSync(join(blogDir, f), 'utf-8'));
+    return {
+      slug: f.replace(/\.md$/, ''),
+      title: meta.title,
+      date: meta.date,
+      summary: meta.summary,
+      tags: meta.tags || [],
+      content: markdownToHtml(body),
+    };
+  });
 posts.sort((a, b) => b.date.localeCompare(a.date));
 buildPage('blog/index.html.tmpl', 'blog/index.html', {
   '<!-- BUILD_POSTS -->': blogPostCards(posts),
