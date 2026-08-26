@@ -11,7 +11,7 @@
     "slug": "ansible-archive-zstd",
     "title": "Ansible archive module: zstd support",
     "date": "2026",
-    "summary": "Contribution to ansible-collections/community.general adding zstd compression support to the archive module. Unit tests, integration tests, and changelog included. All while meeting the repo's code quality standards.",
+    "summary": "Contribution to ansible-collections/community.general adding zstd compression support to the archive module. Unit tests, integration tests, and changelog fragment included. All while meeting the repo's strict code quality standards.",
     "tags": ["Python", "Ansible", "Linux"],
     "url": "https://github.com/ansible-collections/community.general/pull/12497"
   },
