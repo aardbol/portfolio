@@ -4,53 +4,67 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
-  <title>My G-Lab K-Pad Thorium Controller Didn't Need a Custom Linux Driver. It Needed a Button Press. — aardbol.dev</title>
-  <meta name="description" content="A €20 wired gamepad stuck in a degraded "Android mode" on Linux looked like a missing-driver problem. A usbmon capture exposed a firmware descriptor bug, and the real fix was holding X while plugging it in.">
+  <title>Make G-Lab K-Pad Thorium (ShanWan ZD-V+) Controller Work as an Xbox Controller in Linux — aardbol.dev</title>
+  <meta name="description" content="A €20 wired gamepad stuck in a degraded "Android mode" on Linux looked like a missing-driver problem. A usbmon capture exposed a firmware descriptor bug, and the real fix was holding X while plugging it in. Now Amazon Luna works properly.">
   <link rel="stylesheet" href="../../../css/style.css">
   <link rel="stylesheet" href="../../../css/hljs.css" id="hljs-theme">
   <script>(function(){var d=document.documentElement.getAttribute('data-theme');if(d!=='dark'){var l=document.getElementById('hljs-theme');if(l)l.setAttribute('href',l.getAttribute('href').replace('hljs.css','hljs-light.css'))}})()</script>
 </head>
-<body>
+<body class="post-page">
   <header>
     <nav class="site-nav">
       <a href="../../../">Projects</a>
       <a href="../../" class="active">Blog</a>
       <button class="theme-toggle" aria-label="Toggle theme"></button>
     </nav>
-    <h1>My G-Lab K-Pad Thorium Controller Didn't Need a Custom Linux Driver. It Needed a Button Press.</h1>
+    <h1>Make G-Lab K-Pad Thorium (ShanWan ZD-V+) Controller Work as an Xbox Controller in Linux</h1>
     <time>2026-11-22</time>
   </header>
   <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Contents</h2>
+<ul><li><a href="#what-the-hardware-actually-is">What the Hardware Actually Is</a></li><li><a href="#what-linux-sees">What Linux Sees</a></li><li><a href="#the-smoking-gun">The Smoking Gun</a></li><li><a href="#chasing-the-healthy-mode">Chasing the Healthy Mode</a></li><li><a href="#the-fix">The Fix</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
     <div class="blog-content">
-<p>I bought a The G-Lab K-Pad Thorium, a max €20 wired pad. On Windows it can show up as an Xbox controller after holding the Home button. On Linux it half-worked: no rumble, odd mappings, and the mode LED stuck on "Android". Holding the mode button did nothing. The usual advice for pads like this is "write a driver". I didn't have to.</p>
-<h2>What the Hardware Actually Is</h2>
-<p>G-Lab doesn't make the pad. The official "driver" download is an InstallShield package that writes DirectInput registry keys and installs two force-feedback DLLs. Its strings name the real OEM: ShanWan, model BM-575S, USB vendor <code>2563</code>. The Thorium is a ShanWan ZD-V+ in a French box. Linux is not listed as an officially supported OS.</p>
-<h2>What Linux Sees</h2>
+<p>I bought a The G-Lab K-Pad Thorium, a max €20 wired pad. On Windows it can show up as an Xbox controller after holding the Home button. On Linux it half-worked: no rumble, odd mappings, and the mode LED stuck on "Android", making it not work properly in Amazon Luna. Holding the mode (Home) button did nothing. The usual advice for pads like this is "write a driver", but I didn't have to.</p>
+<h2 id="what-the-hardware-actually-is">What the Hardware Actually Is</h2>
+<p>G-Lab doesn't make the pad. The official "driver" download is an InstallShield package that writes DirectInput registry keys and installs two force-feedback DLLs. Its strings name the real OEM: ShanWan, model BM-575S, USB vendor <code>2563</code>. The Thorium is a ShanWan ZD-V+ in a French box, and the website doesn't mention Linux as an officially supported OS.</p>
+<h2 id="what-linux-sees">What Linux Sees</h2>
 <p>dmesg tells the story in three lines:</p>
 <pre><code class="hljs language-text">usb 3-2: New USB device found, idVendor=2563, idProduct=0575   (PS3/PC Gamepad)
 usbhid 3-2:1.0: can&#x27;t add hid device: -110
 usb 3-2: New USB device found, idVendor=2563, idProduct=0526   (Android Gamepad)</code></pre>
 <p>The pad starts in PC mode. The HID probe times out. The firmware concludes the host is broken, disconnects, and re-enumerates in Android mode. That's the degraded one: its HID descriptor has no rumble report at all, the triggers appear as "gas" and "brake" axes, and the home button becomes a keyboard key. Once it falls back, no button press brings it back. Replugging just falls back again.</p>
 <p>The ArchWiki documents this exact fallback for other ShanWan revisions and prescribes <code>usbcore.quirks</code> boot parameters. I added them, verified they were active, and watched the identical failure. Wrong revision, wrong fix.</p>
-<h2>The Smoking Gun</h2>
+<h2 id="the-smoking-gun">The Smoking Gun</h2>
 <p>I loaded <code>usbmon</code> and captured the bus during a replug. PC-mode enumeration is clean until the report descriptor fetch:</p>
 <ul><li>The config descriptor advertises a <strong>137-byte</strong> HID report descriptor.</li><li>The device returns <strong>97 bytes</strong>, with USB success status.</li><li>Linux's <code>usbhid</code> treats short reads as failures and retries, four times.</li><li>About five seconds in, the pad gives up and disconnects. The retries die with it.</li></ul>
 <p>A firmware bug: the advertised length doesn't match what the pad serves. Windows evidently accepts the 97 bytes and moves on. Linux insists on 137, and the pad's patience timer expires during the retries. The <code>-110</code> was never a missing driver. It was a race between a retry loop and a firmware timeout.</p>
-<h2>Chasing the Healthy Mode</h2>
+<h2 id="chasing-the-healthy-mode">Chasing the Healthy Mode</h2>
 <p>On Windows the pad reports as an Xbox One controller, so the firmware has a working XInput personality. The kernel's <code>xpad</code> driver already speaks that protocol, rumble included, and on Arch it's a loadable module. The question became: how does the pad decide which personality to show?</p>
 <p>First suspect: Windows asks every device for string descriptor <code>0xEE</code> (the "MSFT100" MS OS descriptor). Linux never does. If the pad used that query to detect Windows, I could replicate it. A small libusb probe got an empty response. Hypothesis dead.</p>
 <p>Then the buttons. An earlier log showed a long home press causing a full USB re-enumeration, so buttons clearly reach the mode logic. I tried holding buttons <strong>while plugging in</strong>:</p>
 <ul><li><strong>Nothing, Home, or A</strong>: PC mode, then the usual fallback.</li><li><strong>B</strong>: Android mode, directly.</li><li><strong>X</strong>: Xbox 360 mode, <code>045e:028e</code>.</li></ul>
 <p>X straps XInput. The pad enumerates as a Microsoft Xbox 360 controller (manufacturer string still says SHANWAN), <code>xpad</code> binds instantly, and the device exposes both sticks, independent analog triggers, the guide button, and force feedback. No fallback, no errors.</p>
-<h2>The Fix</h2>
+<h2 id="the-fix">The Fix</h2>
 <p>Hold X while plugging the pad in. Keep holding a few seconds. That's the whole fix. No driver, no kernel patch, no config file. The quirks I added along the way are unnecessary and can be removed.</p>
     </div>
     <div class="tags"><a href="../../#/tag/Linux" class="tag-pill">Linux</a> <a href="../../#/tag/USB" class="tag-pill">USB</a> <a href="../../#/tag/HID" class="tag-pill">HID</a> <a href="../../#/tag/Kernel" class="tag-pill">Kernel</a> <a href="../../#/tag/Reverse%20Engineering" class="tag-pill">Reverse Engineering</a></div>
     <nav class="back-link">
       <a href="../../">← Back to blog</a>
     </nav>
+      </div>
+    </div>
   </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
   <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
   <script src="../../../js/theme.js"></script>
+  <script src="../../../js/toc.js"></script>
 </body>
 </html>

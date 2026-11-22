@@ -113,14 +113,32 @@ function inline(text) {
   return out;
 }
 
-function renderBlock(block, out) {
+function slugify(text, usedIds) {
+  let slug = text
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!slug) slug = 'section';
+  if (usedIds.has(slug)) {
+    let n = 2;
+    while (usedIds.has(`${slug}-${n}`)) n += 1;
+    slug = `${slug}-${n}`;
+  }
+  usedIds.add(slug);
+  return slug;
+}
+
+function renderBlock(block, out, usedIds) {
   if (block.type === 'code') {
     const lang = block.lang ? ` lang="${escapeAttr(block.lang)}"` : '';
     out.push(`<pre${lang}>${escapeHtml(block.code.trimEnd())}</pre>`);
     return;
   }
   if (block.type === 'heading') {
-    out.push(`<h${block.level}>${inline(block.text)}</h${block.level}>`);
+    const id = slugify(block.text, usedIds);
+    out.push(`<h${block.level} id="${id}">${inline(block.text)}</h${block.level}>`);
     return;
   }
   if (block.type === 'hr') {
@@ -223,8 +241,9 @@ export function markdownToHtml(md) {
   }
 
   const out = [];
+  const usedIds = new Set();
   for (const block of blocks) {
-    renderBlock(block, out);
+    renderBlock(block, out, usedIds);
   }
   return out.join('\n');
 }

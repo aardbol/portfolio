@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="../../../css/hljs.css" id="hljs-theme">
   <script>(function(){var d=document.documentElement.getAttribute('data-theme');if(d!=='dark'){var l=document.getElementById('hljs-theme');if(l)l.setAttribute('href',l.getAttribute('href').replace('hljs.css','hljs-light.css'))}})()</script>
 </head>
-<body>
+<body class="post-page">
   <header>
     <nav class="site-nav">
       <a href="../../../">Projects</a>
@@ -21,10 +21,18 @@
     <time>2026-08-12</time>
   </header>
   <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Contents</h2>
+<ul><li><a href="#how-buildah-works">How Buildah Works</a></li><li><a href="#why-layer-count-matters">Why Layer Count Matters</a></li><li><a href="#real-example-opencode-server">Real Example: opencode-server</a><ul><li><a href="#creating-the-working-container">Creating the working container</a></li><li><a href="#mutating-inside-a-containerized-environment">Mutating inside a containerized environment</a></li><li><a href="#committing-and-cleaning-up">Committing and cleaning up</a></li></ul></li><li><a href="#buildah-in-github-actions">Buildah in GitHub Actions</a></li><li><a href="#pushing-to-a-registry">Pushing to a Registry</a></li><li><a href="#tips-for-optimized-minimal-images">Tips for Optimized, Minimal Images</a></li><li><a href="#wrapping-up">Wrapping Up</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
     <div class="blog-content">
 <p>Buildah is a daemonless tool for building OCI and Docker container images. Unlike Docker, it has no long-running daemon and works entirely on a per-command basis: you create a working container, mutate it with <code>buildah run</code> and <code>buildah copy</code>, and only when you are satisfied do you commit it into an image. That makes it a great fit for CI, and the best part is that on GitHub Actions you do not need to install anything: <strong>buildah is preinstalled on GitHub's <code>ubuntu-24.04</code> runner image</strong>, so you can build and push images entirely with shell commands, no third-party actions required.</p>
 <p>This post walks through how buildah works, how to use it directly in GitHub Actions, and how to structure your build steps for minimal layers and optimized images. The examples come from a real project, the <a href="https://github.com/aardbol/opencode-server">opencode-server</a> repository, which builds hardened multi-arch OpenCode server container images this way.</p>
-<h2>How Buildah Works</h2>
+<h2 id="how-buildah-works">How Buildah Works</h2>
 <p>Buildah's command set maps almost one-to-one onto Dockerfile instructions:</p>
 <pre><code class="hljs language-text">buildah from     → FROM
 buildah run      → RUN
@@ -33,17 +41,17 @@ buildah config   → ENV / CMD / ENTRYPOINT / LABEL / USER / ...
 buildah commit   → (implicit final step)</code></pre>
 <p>The key command is <code>buildah run</code>. It executes a process inside a containerized environment, a mount namespace over the working container's filesystem, so every file the command writes lands in the image. Nothing is written to the final image until you call <code>buildah commit</code>.</p>
 <p>An important difference from Docker: a working container accumulates changes in a single writable layer, and <code>buildah run</code> does <em>not</em> snapshot a new layer per invocation. Layers are only created when you <code>buildah commit</code> (or build from a Dockerfile with <code>buildah bud</code>, where every <code>RUN</code>/<code>COPY</code> step becomes a layer). So with the manual <code>from</code>/<code>run</code>/<code>commit</code> flow, the number of <code>buildah run</code> calls does not affect your layer count — you get one new layer per commit.</p>
-<h2>Why Layer Count Matters</h2>
+<h2 id="why-layer-count-matters">Why Layer Count Matters</h2>
 <p>Every <code>buildah commit</code> produces a new layer, and every <code>RUN</code>/<code>COPY</code> step in a <code>buildah bud</code> Dockerfile build adds one. Layers are how image registries and runtimes share and cache data, but more layers means:</p>
 <ul><li>More storage on the registry and on every pull.</li><li>Larger, slower image pulls: each layer must be fetched and decompressed.</li><li>More filesystem metadata to walk at container start.</li></ul>
 <p>For minimal layers you have two levers:</p>
 <ol><li><strong>Commit once.</strong> In the <code>from</code>/<code>run</code>/<code>commit</code> flow, do all your mutations first and call <code>buildah commit</code> a single time at the end.</li><li><strong>Squash on commit.</strong> <code>buildah commit --squash</code> collapses the entire image into a single layer.</li></ol>
-<h2>Real Example: opencode-server</h2>
+<h2 id="real-example-opencode-server">Real Example: opencode-server</h2>
 <p>The <a href="https://github.com/aardbol/opencode-server">opencode-server</a> repo builds hardened container images for the <a href="https://opencode.ai">OpenCode</a> server. It uses buildah directly from GitHub Actions, with per-variant scripts (<code>build-alpine.sh</code>, <code>build-debian.sh</code>) that share a common build routine.</p>
-<h3>Creating the working container</h3>
+<h3 id="creating-the-working-container">Creating the working container</h3>
 <pre><code class="hljs language-bash">CTR=$(buildah from <span class="hljs-string">&quot;docker.io/<span class="hljs-variable">${BASE_IMAGE}</span>&quot;</span>)</code></pre>
 <p><code>buildah from</code> pulls the base image and gives you a container handle (<code>$CTR</code>). Nothing is running yet, it is just an image whose layers are mounted for mutation.</p>
-<h3>Mutating inside a containerized environment</h3>
+<h3 id="mutating-inside-a-containerized-environment">Mutating inside a containerized environment</h3>
 <p>The variant scripts install packages with a single <code>buildah run</code> call. The cleanup (<code>rm -rf /var/lib/apt/lists/*</code>) is added to remove any cached package indexes to further reduce the final image size.</p>
 <pre><code class="hljs language-bash"><span class="hljs-function"><span class="hljs-title">install_packages</span></span>() {
   <span class="hljs-built_in">local</span> ctr=<span class="hljs-string">&quot;<span class="hljs-variable">$1</span>&quot;</span>
@@ -75,11 +83,11 @@ buildah config --cmd <span class="hljs-string">&#x27;[&quot;serve&quot;]&#x27;</
 <p>Before committing, the image is verified by running the tools inside the container environment:</p>
 <pre><code class="hljs language-bash">buildah run <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> -- tini --version &gt;/dev/null || <span class="hljs-built_in">exit</span> 1
 buildah run <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> -- opencode --version &gt;/dev/null || <span class="hljs-built_in">exit</span> 1</code></pre>
-<h3>Committing and cleaning up</h3>
+<h3 id="committing-and-cleaning-up">Committing and cleaning up</h3>
 <pre><code class="hljs language-bash">buildah commit --format docker <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${IMAGE}</span>:<span class="hljs-variable">${IMAGE_TAG}</span>&quot;</span>
 buildah <span class="hljs-built_in">rm</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span></code></pre>
 <p>The container is committed as an image and removed, leaving a clean state for the next build.</p>
-<h2>Buildah in GitHub Actions</h2>
+<h2 id="buildah-in-github-actions">Buildah in GitHub Actions</h2>
 <p>Because buildah ships on the runner, the entire build is just a <code>run:</code> step. The opencode-server workflow builds a matrix of variants and architectures in parallel:</p>
 <pre><code class="hljs language-yaml"><span class="hljs-attr">strategy:</span>
   <span class="hljs-attr">fail-fast:</span> <span class="hljs-literal">false</span>
@@ -113,14 +121,14 @@ buildah <span class="hljs-built_in">rm</span> <span class="hljs-string">&quot;<s
       buildah push &quot;${IMAGE}:${{ steps.tags.outputs.image_tag }}&quot; \
         &quot;docker://${IMAGE}:${{ steps.tags.outputs.image_tag }}&quot;</span></code></pre>
 <p>No <code>setup</code> step, no daemon, no extra action - just the script. The native <code>ubuntu-24.04-arm</code> runner makes true multi-arch builds straightforward.</p>
-<h2>Pushing to a Registry</h2>
+<h2 id="pushing-to-a-registry">Pushing to a Registry</h2>
 <p><code>buildah push</code> writes the image to a container registry. Combined with <code>buildah login</code> it handles authentication without any special tooling:</p>
 <pre><code class="hljs language-bash">buildah login -u <span class="hljs-string">&quot;<span class="hljs-variable">${REGISTRY_USER}</span>&quot;</span> -p <span class="hljs-string">&quot;<span class="hljs-variable">${REGISTRY_PASSWORD}</span>&quot;</span> ghcr.io
 buildah push --format docker <span class="hljs-string">&quot;<span class="hljs-variable">${IMAGE}</span>:<span class="hljs-variable">${IMAGE_TAG}</span>&quot;</span> <span class="hljs-string">&quot;docker://ghcr.io/your-org/your-image:<span class="hljs-variable">${IMAGE_TAG}</span>&quot;</span></code></pre>
 <p>For multi-arch images, push each architecture to its own tag and combine them into a manifest list with <code>buildah manifest</code> or use a dedicated action if you prefer not to script it.</p>
-<h2>Tips for Optimized, Minimal Images</h2>
+<h2 id="tips-for-optimized-minimal-images">Tips for Optimized, Minimal Images</h2>
 <ul><li><strong>Clean up package caches before committing.</strong> <code>rm -rf /var/lib/apt/lists/*</code> and <code>apk add --no-cache</code> keep caches out of the committed layer, which is what actually shrinks the image.</li><li><strong>Commit once, at the end.</strong> Every <code>buildah commit</code> adds a layer, so avoid committing intermediate states in the manual workflow.</li><li><strong>Use <code>--squash</code> on commit</strong> to force a single layer when you want the absolute minimum: <code>buildah commit --squash "${CTR}" "${IMAGE}:${TAG}"</code>.</li><li><strong>Prefer <code>apk add --no-cache</code> and <code>apt-get --no-install-recommends</code></strong> to skip caches and unneeded dependencies.</li><li><strong>Verify inside the container</strong> with <code>buildah run</code> before committing. It catches broken installs at build time, not at deploy time.</li><li><strong>Set ownership on copy, not with a separate <code>chown</code> run.</strong> <code>buildah copy --chown</code> / <code>--chmod</code> handles it in one step and creates parent directories automatically. This is just for efficiency sake as it does not add a separate layer.</li><li><strong>Set immutable metadata last</strong> (<code>buildah config</code> adds no filesystem layer), so you can bump labels without re-creating layers.</li><li><strong>Pin base images</strong> (e.g. <code>alpine:3.23</code>, <code>debian:13.6-slim</code>) and build in CI on a schedule to pick up security updates automatically.</li></ul>
-<h2>Wrapping Up</h2>
+<h2 id="wrapping-up">Wrapping Up</h2>
 <p>Buildah gives you a daemonless, scriptable way to build container images that fits naturally into GitHub Actions. Because it is preinstalled on the runner, there is nothing to install and no dependency on third-party actions, just shell scripts that <code>buildah from</code>, mutate with <code>buildah run</code>, and <code>buildah commit</code>.</p>
 <p>By committing once at the end, cleaning up package caches inside the container, and squashing when it matters, you keep layer counts and image sizes down. The <a href="https://github.com/aardbol/opencode-server">opencode-server</a> repository is a working reference implementation: hardened, multi-arch, minimal images built entirely with buildah in GitHub Actions.</p>
     </div>
@@ -128,8 +136,14 @@ buildah push --format docker <span class="hljs-string">&quot;<span class="hljs-v
     <nav class="back-link">
       <a href="../../">← Back to blog</a>
     </nav>
+      </div>
+    </div>
   </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
   <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
   <script src="../../../js/theme.js"></script>
+  <script src="../../../js/toc.js"></script>
 </body>
 </html>

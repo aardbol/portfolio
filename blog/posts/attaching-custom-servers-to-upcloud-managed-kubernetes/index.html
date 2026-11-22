@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="../../../css/hljs.css" id="hljs-theme">
   <script>(function(){var d=document.documentElement.getAttribute('data-theme');if(d!=='dark'){var l=document.getElementById('hljs-theme');if(l)l.setAttribute('href',l.getAttribute('href').replace('hljs.css','hljs-light.css'))}})()</script>
 </head>
-<body>
+<body class="post-page">
   <header>
     <nav class="site-nav">
       <a href="../../../">Projects</a>
@@ -21,29 +21,37 @@
     <time>2026-06-22</time>
   </header>
   <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Contents</h2>
+<ul><li><a href="#why-bother">Why Bother?</a></li><li><a href="#how-it-works">How It Works</a></li><li><a href="#the-test">The Test</a><ul><li><a href="#test-1-using-only-a-public-network">Test 1: Using only a public network</a></li><li><a href="#test-2-attaching-the-private-uks-network">Test 2: attaching the private UKS network</a></li></ul></li><li><a href="#step-by-step">Step-by-Step</a><ul><li><a href="#1-generate-a-kubelet-client-certificate-manual-csr">1. Generate a Kubelet Client Certificate (manual CSR)</a></li><li><a href="#2-extract-the-cluster-ca-and-encode-certificates">2. Extract the Cluster CA and Encode Certificates</a></li><li><a href="#3-save-the-cloud-init-script-for-use-at-vm-creation-time">3. Save the Cloud-Init Script for use at VM creation time</a></li><li><a href="#4-find-your-uks-network-uuid">4. Find Your UKS Network UUID</a></li><li><a href="#5-create-the-vm">5. Create the VM</a></li><li><a href="#6-verify">6. Verify</a></li></ul></li><li><a href="#notes">Notes</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
     <div class="blog-content">
 <p>UpCloud Kubernetes Service (UKS) provides a managed control plane. You scale capacity through node groups via the UKS API. But you can also attach individual cloud servers directly, outside the node group mechanism.</p>
 <p>I tested this end-to-end on a UKS 1.35 cluster.</p>
-<h2>Why Bother?</h2>
+<h2 id="why-bother">Why Bother?</h2>
 <p>Tools like Karpenter need this capability. Karpenter provisions servers one at a time, picking the most cost-efficient plan per workload. Without the ability to attach arbitrary VMs, Karpenter can't work with UKS.</p>
 <p>And also because it's fun to experiment.</p>
-<h2>How It Works</h2>
+<h2 id="how-it-works">How It Works</h2>
 <p>Create a VM with <code>POST /server</code>, attach it to the cluster's private network, and start kubelet directly with <code>--cloud-provider=external</code>. The VM registers with the control plane as soon as kubelet starts. Cilium deploys its DaemonSet to the node, and pods schedule within a minute or two.</p>
 <p>The key requirement: the VM must live in the same region as the cluster. UpCloud UKS SDN private networks don't span regions. A VM in <code>fi-hel1</code> can't join a private network in <code>de-fra1</code>.</p>
-<h2>The Test</h2>
+<h2 id="the-test">The Test</h2>
 <p>I ran two tests on a UKS 1.35 cluster with Cilium CNI and two existing nodes.</p>
-<h3>Test 1: Using only a public network</h3>
+<h3 id="test-1-using-only-a-public-network">Test 1: Using only a public network</h3>
 <p>I created a CLOUDNATIVE-1xCPU-4GB VM using the UpCloud K8s 1.35 template with only public and utility interfaces. The cloud-init script ran <code>kubeadm join</code> against the public API server endpoint.</p>
 <p>This did register the node, which <code>kubectl get nodes</code> showed, but it stayed <code>NotReady</code>. The API server's internal endpoint (<code>:6443</code>) was unreachable from outside the UKS network, and Cilium couldn't reach the control plane to initialize.</p>
-<h3>Test 2: attaching the private UKS network</h3>
+<h3 id="test-2-attaching-the-private-uks-network">Test 2: attaching the private UKS network</h3>
 <p>I created a second VM with the UpCloud K8s 1.35 template. This time I attached it to the cluster's private network (<code>10.0.0.0/24</code>) using <code>--network "type=private,network=&lt;uks-network-uuid&gt;"</code>.</p>
 <p>The cloud-init script wrote the kubelet certificate and configuration files, then started kubelet directly with <code>--cloud-provider=external</code> and <code>--register-with-taints=node.cluster.x-k8s.io/uninitialized:NoSchedule</code> against the internal API server endpoint (<code>:6443</code>). The internal endpoint was immediately reachable over the private network.</p>
 <p>Within 90 seconds the node reached <code>Ready</code>, with Cilium deployed:</p>
 <pre><code class="hljs language-bash">NAME               STATUS   ROLES    VERSION   AGE
 custom-worker-01   Ready    &lt;none&gt;   v1.35.6   3m15s</code></pre>
 <p>I scheduled an nginx pod and verified connectivity.</p>
-<h2>Step-by-Step</h2>
-<h3>1. Generate a Kubelet Client Certificate (manual CSR)</h3>
+<h2 id="step-by-step">Step-by-Step</h2>
+<h3 id="1-generate-a-kubelet-client-certificate-manual-csr">1. Generate a Kubelet Client Certificate (manual CSR)</h3>
 <p>UKS does not enable bootstrap token authentication, so <code>kubeadm join</code> with a token won't work. Instead, generate a kubelet client certificate on your admin machine:</p>
 <pre><code class="hljs language-bash">NODE_NAME=<span class="hljs-string">&quot;custom-worker-01&quot;</span>
 openssl genrsa -out /tmp/kubelet-client.key 2048
@@ -72,7 +80,7 @@ kubectl get csr kubelet-<span class="hljs-variable">${NODE_NAME}</span> \
 
 <span class="hljs-comment"># Combine cert + key into one file (UKS convention)</span>
 <span class="hljs-built_in">cat</span> /tmp/kubelet-client.crt /tmp/kubelet-client.key &gt; /tmp/kubelet-client.pem</code></pre>
-<h3>2. Extract the Cluster CA and Encode Certificates</h3>
+<h3 id="2-extract-the-cluster-ca-and-encode-certificates">2. Extract the Cluster CA and Encode Certificates</h3>
 <pre><code class="hljs language-bash"><span class="hljs-comment"># Extract the cluster CA</span>
 kubectl config view --minify --raw \
   -o jsonpath=<span class="hljs-string">&#x27;{.clusters[0].cluster.certificate-authority-data}&#x27;</span> \
@@ -83,7 +91,7 @@ CA_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/ca.crt)
 CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-client.pem)
 <span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;CA_B64: <span class="hljs-variable">${CA_B64}</span>&quot;</span>
 <span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;CERT_B64: <span class="hljs-variable">${CERT_B64}</span>&quot;</span></code></pre>
-<h3>3. Save the Cloud-Init Script for use at VM creation time</h3>
+<h3 id="3-save-the-cloud-init-script-for-use-at-vm-creation-time">3. Save the Cloud-Init Script for use at VM creation time</h3>
 <p>Replace <code>&lt;CA_B64&gt;</code> and <code>&lt;CERT_B64&gt;</code> with the values from step 2. Replace <code>&lt;INTERNAL_API_ENDPOINT&gt;</code> with the internal API server hostname and <code>&lt;NODE_NAME&gt;</code> with the intended node name (must match the UpCloud VM hostname).</p>
 <pre><code class="hljs language-yaml"><span class="hljs-comment">#cloud-config</span>
 
@@ -162,11 +170,11 @@ CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-clien
       --cloud-provider=external \
       --register-with-taints=node.cluster.x-k8s.io/uninitialized:NoSchedule \
       --cgroup-driver=systemd</span></code></pre>
-<h3>4. Find Your UKS Network UUID</h3>
+<h3 id="4-find-your-uks-network-uuid">4. Find Your UKS Network UUID</h3>
 <pre><code class="hljs language-bash">upctl kubernetes show &lt;cluster-name&gt;</code></pre>
 <p>Look for <code>Network UUID</code> in the output. Or pull it from an existing node:</p>
 <pre><code class="hljs language-bash">kubectl get node &lt;existing-node&gt; -o jsonpath=<span class="hljs-string">&#x27;{.metadata.annotations}&#x27;</span> | grep upcloud-vm-private-nw-uuid</code></pre>
-<h3>5. Create the VM</h3>
+<h3 id="5-create-the-vm">5. Create the VM</h3>
 <pre><code class="hljs language-bash">upctl server create \
   --zone de-fra1 \
   --hostname custom-worker-01 \
@@ -181,17 +189,23 @@ CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-clien
   --user-data <span class="hljs-string">&quot;<span class="hljs-subst">$(cat cloud-init.yaml)</span>&quot;</span> \
   --<span class="hljs-built_in">wait</span></code></pre>
 <p>Your zone must match the cluster's zone. Use the UpCloud K8s template UUID (<code>01000000-0000-4000-8000-000160150100</code>) as the <code>--os</code>. The <code>--hostname</code> must match <code>&lt;NODE_NAME&gt;</code> used in the CSR and cloud-init script — the UKS CCM matches nodes to VMs by hostname.</p>
-<h3>6. Verify</h3>
+<h3 id="6-verify">6. Verify</h3>
 <pre><code class="hljs language-bash">kubectl get nodes -o wide</code></pre>
-<h2>Notes</h2>
+<h2 id="notes">Notes</h2>
 <ol><li><strong>Your VM must share the cluster's region.</strong> SDN private networks are region-scoped. No cross-region attachments.</li><li><strong>API server port changes by context.</strong> The internal endpoint serves on <code>6443</code>. The public load balancer uses <code>7443</code>. VMs on the private network should use <code>6443</code>.</li><li><strong>The CA hash in <code>cluster-info</code> ConfigMap may not match.</strong> I extracted the actual cert hash from the API server: <code>openssl s_client -connect &lt;host&gt;:6443 &lt;/dev/null 2&gt;/dev/null | openssl x509 -pubkey -noout | sha256sum</code>.</li><li><strong>Debian puts CNI plugins in the wrong place.</strong> Kubelet looks in <code>/usr/lib/cni</code>. Cilium installs to <code>/opt/cni/bin</code>. The UpCloud K8s template handles this with a symlink. If you use a plain Debian template, add <code>ln -sf /opt/cni/bin /usr/lib/cni</code> to your cloud-init.</li><li><strong>Do not set <code>--node-ip</code>.</strong> With <code>--cloud-provider=external</code>, the CCM handles node IPs. Setting <code>--node-ip</code> manually interferes with CCM initialisation. The <code>--address</code> flag in the script controls which IP kubelet binds to (the private SDN IP). Confirm your interface numbering by running <code>ip addr</code> on an existing UKS node — <code>eth3</code> is typical but varies.</li><li><strong>Bootstrap tokens won't work.</strong> UKS does not enable <code>--enable-bootstrap-token-auth</code> on the API server, and kubeadm v1.35 has a JWS retry loop bug. Use the CSR-based certificate approach above instead of <code>kubeadm join</code>.</li></ol>
     </div>
     <div class="tags"><a href="../../#/tag/Kubernetes" class="tag-pill">Kubernetes</a> <a href="../../#/tag/UpCloud" class="tag-pill">UpCloud</a> <a href="../../#/tag/cloud-init" class="tag-pill">cloud-init</a> <a href="../../#/tag/Networking" class="tag-pill">Networking</a> <a href="../../#/tag/Cilium" class="tag-pill">Cilium</a></div>
     <nav class="back-link">
       <a href="../../">← Back to blog</a>
     </nav>
+      </div>
+    </div>
   </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
   <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
   <script src="../../../js/theme.js"></script>
+  <script src="../../../js/toc.js"></script>
 </body>
 </html>
