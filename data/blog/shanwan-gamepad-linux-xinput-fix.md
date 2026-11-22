@@ -1,7 +1,7 @@
 ---
-title: My G-Lab K-Pad Thorium Controller Didn't Need a Custom Linux Driver. It Needed a Button Press.
+title: Make G-Lab K-Pad Thorium (ShanWan ZD-V+) Controller Work as an Xbox Controller in Linux
 date: 2026-11-22
-summary: A €20 wired gamepad stuck in a degraded "Android mode" on Linux looked like a missing-driver problem. A usbmon capture exposed a firmware descriptor bug, and the real fix was holding X while plugging it in.
+summary: A €20 wired gamepad stuck in a degraded "Android mode" on Linux looked like a missing-driver problem. A usbmon capture exposed a firmware descriptor bug, and the real fix was holding X while plugging it in. Now Amazon Luna works properly.
 tags:
   - Linux
   - USB
@@ -10,11 +10,11 @@ tags:
   - Reverse Engineering
 ---
 
-I bought a The G-Lab K-Pad Thorium, a max €20 wired pad. On Windows it can show up as an Xbox controller after holding the Home button. On Linux it half-worked: no rumble, odd mappings, and the mode LED stuck on "Android". Holding the mode button did nothing. The usual advice for pads like this is "write a driver". I didn't have to.
+I bought a The G-Lab K-Pad Thorium, a max €20 wired pad. On Windows it can show up as an Xbox controller after holding the Home button. On Linux it half-worked: no rumble, odd mappings, and the mode LED stuck on "Android", making it not work properly in Amazon Luna. Holding the mode (Home) button did nothing. The usual advice for pads like this is "write a driver", but I didn't have to.
 
 ## What the Hardware Actually Is
 
-G-Lab doesn't make the pad. The official "driver" download is an InstallShield package that writes DirectInput registry keys and installs two force-feedback DLLs. Its strings name the real OEM: ShanWan, model BM-575S, USB vendor `2563`. The Thorium is a ShanWan ZD-V+ in a French box. Linux is not listed as an officially supported OS.
+G-Lab doesn't make the pad. The official "driver" download is an InstallShield package that writes DirectInput registry keys and installs two force-feedback DLLs. Its strings name the real OEM: ShanWan, model BM-575S, USB vendor `2563`. The Thorium is a ShanWan ZD-V+ in a French box, and the website doesn't mention Linux as an officially supported OS.
 
 ## What Linux Sees
 
