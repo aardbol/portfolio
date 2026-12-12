@@ -1,5 +1,13 @@
 [
   {
+    "slug": "newpipe-history",
+    "title": "NewPipe History Explorer",
+    "date": "2026",
+    "summary": "Browser-only tool to explore, filter and clean up the watch history in a NewPipe export. SQLite runs in WebAssembly (sql.js) so the database never leaves the page, with no server or telemetry. Supports multi-select deletion with multi-level undo, per-month charts with drill-down, and exports a .zip that NewPipe imports directly without altering the Room schema.",
+    "tags": ["JavaScript", "SQLite", "Privacy", "Web", "CI/CD"],
+    "url": "https://github.com/aardbol/newpipe-history"
+  },
+  {
     "slug": "opencode-server",
     "title": "opencode-server",
     "date": "2026",
