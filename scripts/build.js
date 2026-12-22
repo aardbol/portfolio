@@ -144,9 +144,10 @@ function buildPostPage(post) {
   <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
   <title>${post.title} — aardbol.dev</title>
   <meta name="description" content="${post.summary}">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
   <link rel="stylesheet" href="../../../css/style.css">
   <link rel="stylesheet" href="../../../css/hljs.css" id="hljs-theme">
-  <script>(function(){var d=document.documentElement.getAttribute('data-theme');if(d!=='dark'){var l=document.getElementById('hljs-theme');if(l)l.setAttribute('href',l.getAttribute('href').replace('hljs.css','hljs-light.css'))}})()</script>
 </head>
 <body class="post-page">
   <header>
@@ -155,8 +156,9 @@ function buildPostPage(post) {
       <a href="../../" class="active">Blog</a>
       <button class="theme-toggle" aria-label="Toggle theme"></button>
     </nav>
+    <div class="post-meta"><time datetime="${post.date}">${post.date}</time></div>
     <h1>${post.title}</h1>
-    <time>${post.date}</time>
+    <p class="post-lede">${post.summary}</p>
   </header>
   <main>
 ${mainInner}

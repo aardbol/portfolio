@@ -6,9 +6,10 @@
   <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
   <title>Encrypt Secrets with systemd-creds, TPM2 and Secure Boot — aardbol.dev</title>
   <meta name="description" content="Secrets on Linux usually end up in plaintext env files or unit files. systemd-creds encrypts them at rest, sealed to the TPM2 and optionally to Secure Boot PCRs. Set up Secure Boot with sbctl, bind credentials to it, and pass them to systemd units only when a service starts.">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
   <link rel="stylesheet" href="../../../css/style.css">
   <link rel="stylesheet" href="../../../css/hljs.css" id="hljs-theme">
-  <script>(function(){var d=document.documentElement.getAttribute('data-theme');if(d!=='dark'){var l=document.getElementById('hljs-theme');if(l)l.setAttribute('href',l.getAttribute('href').replace('hljs.css','hljs-light.css'))}})()</script>
 </head>
 <body class="post-page">
   <header>
@@ -17,8 +18,9 @@
       <a href="../../" class="active">Blog</a>
       <button class="theme-toggle" aria-label="Toggle theme"></button>
     </nav>
+    <div class="post-meta"><time datetime="2026-12-22">2026-12-22</time></div>
     <h1>Encrypt Secrets with systemd-creds, TPM2 and Secure Boot</h1>
-    <time>2026-12-22</time>
+    <p class="post-lede">Secrets on Linux usually end up in plaintext env files or unit files. systemd-creds encrypts them at rest, sealed to the TPM2 and optionally to Secure Boot PCRs. Set up Secure Boot with sbctl, bind credentials to it, and pass them to systemd units only when a service starts.</p>
   </header>
   <main>
     <div class="post-layout">
@@ -161,7 +163,7 @@ CapabilityBoundingSet=</code></pre>
 <p>Inside a running service, <code>systemd-creds list</code> shows each credential's name, size and backing store state (<code>secure</code> means memory-backed). <code>systemd-creds cat &lt;name&gt;</code> prints its contents there, which is handy for debugging a wrapper script without touching the encrypted file on disk.</p>
 <p>Check the systemd version on older servers. systemd-creds landed in 250, user credential encryption in 256, and 262 pins credentials to the TPM's storage root key to defend against TPM interposer attacks.</p>
 <h2 id="what-this-protects-against">What This Protects Against</h2>
-<p><strong>This protects secrets at rest. A thief who steals the whole laptop can still boot it normally, so disk encryption and firmware access control handle that case.</strong></p>
+<blockquote><p><strong>This protects secrets at rest. A thief who steals the whole laptop can still boot it normally, so disk encryption and firmware access control handle that case.</strong></p></blockquote>
 <h3 id="covered">Covered</h3>
 <ul><li><strong>Offline disk and backup theft.</strong> Secrets in <code>/etc</code>, backups, snapshots and config repositories are ciphertext. A disk copied to another machine fails to decrypt because the TPM is not there.</li><li><strong>Boot tampering.</strong> Secure Boot rejects unsigned bootloaders and kernels. With <code>--tpm2-pcrs=7</code>, the TPM refuses to unseal when Secure Boot is off or its keys differ.</li><li><strong>A different kernel or UKI.</strong> Fixed PCR 11 values or a signed PCR policy restrict unsealing to the kernel, initrd and command line you built.</li><li><strong>Service isolation.</strong> Each unit gets only the credentials it declares, in a memory-backed directory while it runs. The plaintext is not in its environment, unit file or process table.</li></ul>
 <h3 id="not-covered">Not covered</h3>

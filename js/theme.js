@@ -39,7 +39,8 @@
     const link = document.getElementById('hljs-theme');
     if (!link) return;
     const base = link.href.replace(/hljs(-light)?\.css$/, '');
-    link.href = base + (effective() === 'dark' ? 'hljs.css' : 'hljs-light.css');
+    const stickDark = document.body && document.body.classList.contains('post-page');
+    link.href = base + (effective() === 'dark' || stickDark ? 'hljs.css' : 'hljs-light.css');
   }
 
   function hexToHSL(hex) {
@@ -80,7 +81,7 @@
 
   window.__theme = {
     getAccentHSL: () => {
-      const accent = getComputedStyle(html).getPropertyValue('--tag-accent').trim();
+      const accent = getComputedStyle(document.body || html).getPropertyValue('--tag-accent').trim();
       return hexToHSL(accent);
     },
     getBubbleVars: (rank) => {

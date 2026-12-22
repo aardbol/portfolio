@@ -6,10 +6,12 @@
   <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
   <title>Blog — aardbol.dev</title>
   <meta name="description" content="Blog posts about DevOps, Kubernetes, Go, and infrastructure automation">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
   <link rel="stylesheet" href="../css/style.css">
   <script defer src="https://cloud.umami.is/script.js" data-website-id="4044e12f-9165-49e6-93bf-6029ee95ebae"></script>
 </head>
-<body>
+<body class="blog-index">
   <header>
     <nav class="site-nav">
       <a href="../">Projects</a>

@@ -259,7 +259,7 @@ Check the systemd version on older servers. systemd-creds landed in 250, user cr
 
 ## What This Protects Against
 
-**This protects secrets at rest. A thief who steals the whole laptop can still boot it normally, so disk encryption and firmware access control handle that case.**
+> **This protects secrets at rest. A thief who steals the whole laptop can still boot it normally, so disk encryption and firmware access control handle that case.**
 
 ### Covered
 
