@@ -6,18 +6,27 @@
   <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
   <title>Attach Custom Cloud Servers to UpCloud Managed Kubernetes — aardbol.dev</title>
   <meta name="description" content="UpCloud Kubernetes Service (UKS) provides a managed control plane. But you can also attach individual cloud servers directly, outside the node group mechanism. Here's how it works.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
   <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
   <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
-  <link rel="stylesheet" href="../../../css/style.css">
-  <link rel="stylesheet" href="../../../css/hljs.css" id="hljs-theme">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
 </head>
 <body class="post-page">
   <header>
     <nav class="site-nav">
-      <a href="../../../">Projects</a>
-      <a href="../../" class="active">Blog</a>
-      <button class="theme-toggle" aria-label="Toggle theme"></button>
+      <a href="/">Projects</a>
+      <a href="/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Light" data-dark-label="Dark" data-toggle-label="Toggle theme" aria-label="Toggle theme"></button>
     </nav>
+<nav class="lang-switch" aria-label="Language">
+    <a href="/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="en" aria-current="page" class="active">EN</a>
+    <a href="/nl/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="nl">NL</a>
+    <a href="/es/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="es">ES</a>
+</nav>
     <div class="post-meta"><time datetime="2026-06-22">2026-06-22</time></div>
     <h1>Attach Custom Cloud Servers to UpCloud Managed Kubernetes</h1>
     <p class="post-lede">UpCloud Kubernetes Service (UKS) provides a managed control plane. But you can also attach individual cloud servers directly, outside the node group mechanism. Here's how it works.</p>
@@ -196,9 +205,9 @@ CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-clien
 <h2 id="notes">Notes</h2>
 <ol><li><strong>Your VM must share the cluster's region.</strong> SDN private networks are region-scoped. No cross-region attachments.</li><li><strong>API server port changes by context.</strong> The internal endpoint serves on <code>6443</code>. The public load balancer uses <code>7443</code>. VMs on the private network should use <code>6443</code>.</li><li><strong>The CA hash in <code>cluster-info</code> ConfigMap may not match.</strong> I extracted the actual cert hash from the API server: <code>openssl s_client -connect &lt;host&gt;:6443 &lt;/dev/null 2&gt;/dev/null | openssl x509 -pubkey -noout | sha256sum</code>.</li><li><strong>Debian puts CNI plugins in the wrong place.</strong> Kubelet looks in <code>/usr/lib/cni</code>. Cilium installs to <code>/opt/cni/bin</code>. The UpCloud K8s template handles this with a symlink. If you use a plain Debian template, add <code>ln -sf /opt/cni/bin /usr/lib/cni</code> to your cloud-init.</li><li><strong>Do not set <code>--node-ip</code>.</strong> With <code>--cloud-provider=external</code>, the CCM handles node IPs. Setting <code>--node-ip</code> manually interferes with CCM initialisation. The <code>--address</code> flag in the script controls which IP kubelet binds to (the private SDN IP). Confirm your interface numbering by running <code>ip addr</code> on an existing UKS node — <code>eth3</code> is typical but varies.</li><li><strong>Bootstrap tokens won't work.</strong> UKS does not enable <code>--enable-bootstrap-token-auth</code> on the API server, and kubeadm v1.35 has a JWS retry loop bug. Use the CSR-based certificate approach above instead of <code>kubeadm join</code>.</li></ol>
     </div>
-    <div class="tags"><a href="../../#/tag/Kubernetes" class="tag-pill">Kubernetes</a> <a href="../../#/tag/UpCloud" class="tag-pill">UpCloud</a> <a href="../../#/tag/cloud-init" class="tag-pill">cloud-init</a> <a href="../../#/tag/Networking" class="tag-pill">Networking</a> <a href="../../#/tag/Cilium" class="tag-pill">Cilium</a></div>
+    <div class="tags"><a href="/blog/#/tag/Kubernetes" class="tag-pill">Kubernetes</a> <a href="/blog/#/tag/UpCloud" class="tag-pill">UpCloud</a> <a href="/blog/#/tag/cloud-init" class="tag-pill">cloud-init</a> <a href="/blog/#/tag/Networking" class="tag-pill">Networking</a> <a href="/blog/#/tag/Cilium" class="tag-pill">Cilium</a></div>
     <nav class="back-link">
-      <a href="../../">← Back to blog</a>
+      <a href="/blog/">← Back to blog</a>
     </nav>
       </div>
     </div>
@@ -207,7 +216,8 @@ CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-clien
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
   </button>
   <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
-  <script src="../../../js/theme.js"></script>
-  <script src="../../../js/toc.js"></script>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
 </body>
 </html>

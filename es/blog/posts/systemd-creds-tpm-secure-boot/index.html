@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
+  <title>Cifrar secretos con systemd-creds, TPM2 y Secure Boot — aardbol.dev</title>
+  <meta name="description" content="Los secretos en Linux suelen acabar en archivos env o unit en texto plano. systemd-creds los cifra en reposo, sellados al TPM2 y, opcionalmente, a los PCR de Secure Boot. Configura Secure Boot con sbctl, vincula las credenciales a él y pásalas a las unidades de systemd solo cuando arranca un servicio.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
+</head>
+<body class="post-page">
+  <header>
+    <nav class="site-nav">
+      <a href="/es/">Proyectos</a>
+      <a href="/es/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Claro" data-dark-label="Oscuro" data-toggle-label="Cambiar tema" aria-label="Cambiar tema"></button>
+    </nav>
+<nav class="lang-switch" aria-label="Idioma">
+    <a href="/blog/posts/systemd-creds-tpm-secure-boot/" data-lang="en">EN</a>
+    <a href="/nl/blog/posts/systemd-creds-tpm-secure-boot/" data-lang="nl">NL</a>
+    <a href="/es/blog/posts/systemd-creds-tpm-secure-boot/" data-lang="es" aria-current="page" class="active">ES</a>
+</nav>
+    <div class="post-meta"><time datetime="2026-12-22">2026-12-22</time></div>
+    <h1>Cifrar secretos con systemd-creds, TPM2 y Secure Boot</h1>
+    <p class="post-lede">Los secretos en Linux suelen acabar en archivos env o unit en texto plano. systemd-creds los cifra en reposo, sellados al TPM2 y, opcionalmente, a los PCR de Secure Boot. Configura Secure Boot con sbctl, vincula las credenciales a él y pásalas a las unidades de systemd solo cuando arranca un servicio.</p>
+  </header>
+  <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Contenido</h2>
+<ul><li><a href="#configurar-secure-boot-con-sbctl">Configurar Secure Boot con sbctl</a><ul><li><a href="#inscribir-tus-propias-claves">Inscribir tus propias claves</a></li><li><a href="#firmar-la-cadena-de-arranque">Firmar la cadena de arranque</a></li><li><a href="#activar-secure-boot">Activar Secure Boot</a></li></ul></li><li><a href="#c-mo-funciona-systemd-creds">Cómo funciona systemd-creds</a></li><li><a href="#cifrar-un-secreto">Cifrar un secreto</a><ul><li><a href="#opcional-fijar-la-uki-sin-romperse-en-las-actualizaciones">Opcional: fijar la UKI sin romperse en las actualizaciones</a></li></ul></li><li><a href="#pasar-credenciales-a-una-unidad-de-systemd">Pasar credenciales a una unidad de systemd</a></li><li><a href="#contra-qu-protege-esto">Contra qué protege esto</a><ul><li><a href="#cubierto">Cubierto</a></li><li><a href="#no-cubierto">No cubierto</a></li><li><a href="#contrapartidas-operativas">Contrapartidas operativas</a></li></ul></li><li><a href="#conclusi-n">Conclusión</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
+    <div class="blog-content">
+<p>La mayoría de los servicios siguen obteniendo sus secretos de un archivo en texto plano: <code>/etc/restic/env</code>, un <code>EnvironmentFile=</code> en la unidad o, peor aún, incrustados en la imagen de un contenedor. Los permisos mantienen fuera a otros usuarios, pero el secreto sigue estando en copias de seguridad, instantáneas de disco y repositorios de configuración. Un disco robado lo expone todo.</p>
+<p><code>systemd-creds</code> adopta un enfoque distinto. Cifra una credencial con AES256-GCM usando una clave derivada del chip TPM2 de la máquina, de un archivo solo accesible por root en la instalación del SO, o de ambos. El texto cifrado se puede guardar sin problema en <code>/etc</code>, copias de seguridad y gestión de configuración. systemd lo descifra cuando arranca una unidad y entrega al servicio un archivo de solo lectura en un directorio respaldado en memoria.</p>
+<p>El cifrado con TPM por sí solo no está vinculado a tu cadena de arranque. A menos que añadas una política de PCR, cualquier SO arrancado en esa misma máquina puede pedir al TPM que descifre la credencial. Ahí es donde entra Secure Boot: firma tu cadena de arranque, vincula la credencial a la política de Secure Boot en PCR 7 y, opcionalmente, fija la imagen de kernel unificada (UKI) exacta mediante PCR 11 o una política de PCR firmada.</p>
+<p>Este tutorial sigue mi configuración: Arch Linux, systemd-boot con una UKI, <code>sbctl</code> para Secure Boot y systemd 262. Las partes de systemd-creds funcionan en cualquier distribución con systemd 250+; solo hay que adaptar los pasos de arranque y UKI. Los comandos que tocan <code>/etc</code>, variables EFI o dispositivos TPM necesitan root.</p>
+<h2 id="configurar-secure-boot-con-sbctl">Configurar Secure Boot con sbctl</h2>
+<p><code>sbctl</code> crea tu propia Platform Key, KEK y claves db, las inscribe en el firmware, firma binarios EFI y recuerda los archivos firmados para volver a firmarlos tras las actualizaciones.</p>
+<p>Empieza comprobando qué tiene la máquina actualmente:</p>
+<pre><code class="hljs language-bash">bootctl status
+sbctl status
+systemd-analyze has-tpm2</code></pre>
+<p><code>bootctl status</code> debería mostrar el firmware UEFI, <code>TPM2 Support: yes</code> y que estás arrancando una UKI desde <code>/EFI/Linux/</code>. <code>sbctl status</code> muestra el estado de Secure Boot y Setup Mode. <code>systemd-analyze has-tpm2</code> debería imprimir <code>yes</code> seguido de las funciones de TPM disponibles.</p>
+<p>Antes de tocar las claves: ten a mano un USB de rescate, asegúrate de que puedes entrar en la configuración del firmware y desactivar Secure Boot, y haz copia de seguridad de las claves después de crearlas. Si la máquina tiene Windows con BitLocker, guarda la clave de recuperación de BitLocker. Si root se desbloquea mediante una política TPM2 con PCR 7, reemplazar las claves de Secure Boot cambia PCR 7, así que tendrás que volver a inscribir la clave de LUKS después.</p>
+<h3 id="inscribir-tus-propias-claves">Inscribir tus propias claves</h3>
+<p>Reinicia y entra en la configuración del firmware, borra las claves de Secure Boot existentes o elige la opción de entrar en Setup Mode. En algunas placas esto se llama "Reset to Setup Mode" o "Delete all Secure Boot variables". Después reinicia y comprueba:</p>
+<pre><code class="hljs language-bash">sbctl status</code></pre>
+<p>Debería informar de <code>Setup Mode: Enabled</code> y <code>Secure Boot: Disabled</code>. Ahora crea e inscribe las claves:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl create-keys
+<span class="hljs-built_in">sudo</span> sbctl enroll-keys --microsoft --firmware-builtin</code></pre>
+<p><code>create-keys</code> escribe las claves PK, KEK y db en <code>/var/lib/sbctl/keys</code>. Copia ese directorio a algún lugar seguro, cifrado y sin conexión si es posible. Necesitas esas claves para firmar futuros kernels y actualizaciones del gestor de arranque, y perderlas implica inscribir un conjunto nuevo.</p>
+<p>Ambos flags son opcionales. <code>--microsoft</code> añade los certificados UEFI de Microsoft a los almacenes de confianza, y <code>--firmware-builtin</code> copia los certificados OEM de los valores predeterminados del firmware. El comando anterior conserva ambos, que es la opción conservadora. Sin ellos, solo se confía en tu clave, así que cualquier cosa firmada por Microsoft o el OEM puede fallar la validación: option ROMs (firmware de GPU, ROMs de arranque de red, controladoras RAID, docks) que el firmware ejecuta antes de que arranque Linux, un arranque dual con Windows y algunas actualizaciones de firmware o herramientas de recuperación del fabricante. Los controladores del kernel como <code>amdgpu</code> o <code>i915</code> no dependen de esos certificados; se cargan después de que el kernel haya arrancado.</p>
+<p>Omitir ambos flags da un modelo de confianza más estricto. Si no tienes Windows, ni una GPU dedicada que dependa de su option ROM para mostrar imagen, y las actualizaciones de firmware funcionan solo con tus claves, está bien. Un punto intermedio es <code>--microsoft</code> por sí solo, o inscribir hashes individuales de option ROMs del registro de eventos del TPM.</p>
+<p>En algunos firmwares, los archivos efivar existentes son inmutables y sbctl se niega a sobrescribirlos. Imprime las rutas, y <code>chattr -i</code> en esos archivos permite continuar la inscripción. Eso es independiente de los flags anteriores; solo aparece cuando el firmware conserva la KEK o db antigua tras entrar en Setup Mode.</p>
+<h3 id="firmar-la-cadena-de-arranque">Firmar la cadena de arranque</h3>
+<p>La UKI contiene el kernel y el initrd, así que fírmala y guárdala en la base de datos de sbctl:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl sign -s /boot/EFI/Linux/arch-linux.efi</code></pre>
+<p>Si tienes una UKI de respaldo o más kernels, fírmalos también. El paquete <code>sbctl</code> incluye un hook de pacman (<code>zz-sbctl.hook</code>) que ejecuta <code>sbctl sign-all</code> cuando las actualizaciones tocan kernels, binarios EFI o <code>/boot</code>, y vuelve a firmar las UKIs reconstruidas tras una actualización del kernel.</p>
+<p>systemd-boot también es un binario EFI y necesita una firma válida. Firmar directamente la copia en la ESP deja de ser válida cuando <code>systemd-boot-update.service</code> la reemplaza, así que firma la copia en <code>/usr/lib</code> y deja que bootctl copie la versión firmada:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl sign -s \
+  -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
+  /usr/lib/systemd/boot/efi/systemd-bootx64.efi
+<span class="hljs-built_in">sudo</span> bootctl update
+<span class="hljs-built_in">sudo</span> systemctl <span class="hljs-built_in">enable</span> --now systemd-boot-update.service</code></pre>
+<p>En Arch, <code>systemd-boot-update.service</code> suele estar habilitado ya. Ejecuta <code>bootctl update</code> al arrancar, lo que copia el binario <code>.signed</code> a la ESP.</p>
+<p>Si hay otras herramientas EFI en la ESP, como memtest o un shell EFI, fírmalas también. Después verifica:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl verify</code></pre>
+<p>Cada archivo que forme parte de la ruta de arranque debería aparecer como firmado. El hook de pacman solo se ejecuta en transacciones de paquetes. Si ejecutas <code>sudo mkinitcpio -P</code> manualmente, ejecuta tú mismo <code>sudo sbctl sign-all</code>.</p>
+<h3 id="activar-secure-boot">Activar Secure Boot</h3>
+<p>Reinicia, entra en la configuración del firmware y activa Secure Boot, luego arranca con normalidad. Después:</p>
+<pre><code class="hljs language-bash">sbctl status
+bootctl status</code></pre>
+<p><code>sbctl status</code> debería mostrar <code>Setup Mode: Disabled</code> y <code>Secure Boot: Enabled</code>. <code>bootctl status</code> debería decir <code>Secure Boot: enabled (user)</code> y <code>Measured UKI: yes</code>. Si la máquina no arranca, desactiva Secure Boot en la configuración del firmware y restaura las claves anteriores; para eso está el USB de rescate.</p>
+<h2 id="c-mo-funciona-systemd-creds">Cómo funciona systemd-creds</h2>
+<p>Las credenciales cifradas se producen con <code>systemd-creds encrypt</code>. La salida es texto cifrado codificado en Base64, autenticado además de cifrado. El nombre de la credencial también va incrustado, así que una credencial cifrada como <code>restic-password</code> no se puede renombrar y usar como <code>api-token</code>.</p>
+<p>Qué clave protege el texto cifrado se elige con <code>--with-key=</code>:</p>
+<ul><li><code>host</code> usa <code>/var/lib/systemd/credential.secret</code>, una clave aleatoria solo accesible por root en la instalación del SO. Funciona sin TPM, pero una copia completa del disco y de ese archivo se puede descifrar en otro lugar.</li><li><code>tpm2</code> deriva la clave dentro del chip TPM2 y la sella a la clave raíz de almacenamiento del TPM. La credencial solo se puede descifrar en esa máquina y no hace falta ninguna clave de host. También es el modo usable desde el initrd.</li><li><code>host+tpm2</code>, o <code>auto</code> (el valor predeterminado), requiere tanto el TPM como la instalación local. En un sistema típico con TPM y <code>/var</code> persistente, <code>auto</code> elige este modo.</li></ul>
+<p>Ninguno de esos modos vincula el descifrado al estado de arranque por defecto. La opción <code>--tpm2-pcrs=</code> es la que hace eso. Sin ella, la parte del TPM se desella sin comprobaciones de PCR: cualquier SO arrancado en la máquina puede usar el TPM y, con acceso a la clave de host, descifrar la credencial.</p>
+<p>Los PCR son los registros de medición del TPM. Los relevantes aquí son PCR 7, que contiene la política de Secure Boot (estado habilitado y las claves PK, KEK y db/dbx inscritas), y PCR 11, donde systemd-stub mide el kernel, el initrd, la línea de comandos y otras secciones de la UKI. Añade <code>--tpm2-pcrs=7</code> para vincular el descifrado a que Secure Boot siga activado con tus claves. Añade PCR 11 para vincularlo a la UKI exacta arrancada.</p>
+<p>Cada reconstrucción del kernel o del initrd cambia PCR 11. Los valores fijos (<code>--tpm2-pcrs=7+11</code>) implican volver a cifrar cada secreto tras cada actualización del kernel. Para las UKIs, una política de PCR firmada resuelve eso: la UKI lleva una firma de sus valores esperados de PCR 11 firmada con una clave de PCR aparte, y systemd-creds acepta cualquier medición con una firma válida de la clave pública que se le dio. La UKI arrancada puede cambiar tras una actualización mientras la clave pública sigue siendo la misma.</p>
+<p>Puedes inspeccionar los valores actuales y los nombres de los PCR con:</p>
+<pre><code class="hljs language-bash">systemd-analyze pcrs</code></pre>
+<h2 id="cifrar-un-secreto">Cifrar un secreto</h2>
+<p>Crea el almacén de credenciales cifradas y cifra un secreto sin escribir el texto plano en disco:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> install -d -m 0700 /etc/credstore.encrypted
+<span class="hljs-built_in">umask</span> 077
+systemd-ask-password -n <span class="hljs-string">&quot;Restic password: &quot;</span> | \
+  <span class="hljs-built_in">sudo</span> systemd-creds encrypt --name=restic-password \
+    --with-key=auto --tpm2-pcrs=7 \
+    - /etc/credstore.encrypted/restic-password</code></pre>
+<p>No hace falta ejecutar <code>sudo systemd-creds setup</code> primero; la clave de host se crea a demanda la primera vez que una credencial la necesita. El comando anterior lee la contraseña de la terminal, la cifra como la credencial <code>restic-password</code> y escribe el texto cifrado en el archivo del mismo nombre. El argumento <code>--tpm2-pcrs=7</code> vincula la política del TPM al estado de Secure Boot. Sin él, desactivar Secure Boot o arrancar otro SO no impediría el descifrado.</p>
+<p>Verifica que se descifra en el sistema actual, arrancado correctamente:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> systemd-creds decrypt /etc/credstore.encrypted/restic-password</code></pre>
+<p>Esto imprime el texto plano en tu terminal, así que limpia la pantalla si te importa. También puedes probarlo tal como lo usará una unidad:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> systemd-run --pipe --<span class="hljs-built_in">wait</span> \
+  -p LoadCredentialEncrypted=restic-password:/etc/credstore.encrypted/restic-password \
+  systemd-creds <span class="hljs-built_in">cat</span> restic-password</code></pre>
+<p>Si arrancas sin Secure Boot o con claves de Secure Boot distintas, ambos comandos deberían fallar porque PCR 7 ya no coincide. Si alguno sigue funcionando, el vínculo con PCR no está funcionando como se espera.</p>
+<h3 id="opcional-fijar-la-uki-sin-romperse-en-las-actualizaciones">Opcional: fijar la UKI sin romperse en las actualizaciones</h3>
+<p>Omite esta sección si basta con vincularlo a PCR 7. Para exigir además una UKI construida por ti, añade una política de PCR firmada sobre PCR 11. En Arch, instala <code>systemd-ukify</code>. mkinitcpio transfiere automáticamente la creación de la UKI a ukify cuando está instalado y le pasa <code>/etc/kernel/uki.conf</code>.</p>
+<p>Genera un par de claves de firma de PCR aparte:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> ukify genkey \
+  --pcr-private-key=/etc/systemd/tpm2-pcr-private-key.pem \
+  --pcr-public-key=/etc/systemd/tpm2-pcr-public-key.pem</code></pre>
+<p>Añade la política de firma a <code>/etc/kernel/uki.conf</code>:</p>
+<pre><code class="hljs language-ini"><span class="hljs-section">[UKI]</span>
+<span class="hljs-attr">PCRPKey</span>=/etc/systemd/tpm2-pcr-public-key.pem
+
+<span class="hljs-section">[PCRSignature:system]</span>
+<span class="hljs-attr">PCRPrivateKey</span>=/etc/systemd/tpm2-pcr-private-key.pem
+<span class="hljs-attr">PCRPublicKey</span>=/etc/systemd/tpm2-pcr-public-key.pem</code></pre>
+<p>No definas <code>SecureBootPrivateKey</code> ni <code>SecureBootCertificate</code> en este archivo cuando uses <code>sbctl</code>; sbctl firma la UKI terminada con su propia clave db. Reconstruye y vuelve a firmar, luego comprueba que la UKI contiene las secciones de política:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> mkinitcpio -P
+<span class="hljs-built_in">sudo</span> sbctl sign-all
+ukify inspect /boot/EFI/Linux/arch-linux.efi</code></pre>
+<p>La salida debería listar las secciones <code>.pcrsig</code> y <code>.pcrpkey</code>. Esas secciones hacen que systemd-stub coloque la firma y la clave pública en <code>/run/systemd/tpm2-pcr-signature.json</code> y <code>/run/systemd/tpm2-pcr-public-key.pem</code> al arrancar.</p>
+<p>Vuelve a cifrar la credencial con la política firmada y PCR 7:</p>
+<pre><code class="hljs language-bash">systemd-ask-password -n <span class="hljs-string">&quot;Restic password: &quot;</span> | \
+  <span class="hljs-built_in">sudo</span> systemd-creds encrypt --name=restic-password \
+    --with-key=auto --tpm2-pcrs=7 \
+    --tpm2-public-key=/etc/systemd/tpm2-pcr-public-key.pem \
+    --tpm2-public-key-pcrs=11 \
+    - /etc/credstore.encrypted/restic-password</code></pre>
+<p>Si la clave pública está en la ruta predeterminada <code>/etc/systemd/tpm2-pcr-public-key.pem</code>, systemd la encuentra automáticamente, y PCR 11 es el valor predeterminado para las políticas firmadas.</p>
+<p>La clave privada del PCR es ahora tan sensible como las claves de sbctl. Cualquiera que la tenga puede firmar mediciones de una UKI modificada y desbloquear la credencial. Mantenla legible solo por root, haz copia de seguridad junto con las claves de sbctl o muévela a un token de hardware usando el soporte de proveedor de firma OpenSSL de ukify.</p>
+<h2 id="pasar-credenciales-a-una-unidad-de-systemd">Pasar credenciales a una unidad de systemd</h2>
+<p>En una unidad, carga la credencial cifrada con <code>LoadCredentialEncrypted=</code> en la sección <code>[Service]</code>. systemd la descifra como gestor (root), luego crea una copia de solo lectura y respaldada en memoria para el proceso del servicio, propiedad del usuario del servicio con modo <code>0400</code>, expuesta en <code>$CREDENTIALS_DIRECTORY/&lt;name&gt;</code>. El directorio se elimina cuando el servicio se detiene. El servicio nunca necesita acceder al TPM, a la clave de host ni al texto cifrado.</p>
+<p>Aquí hay una unidad de copia de seguridad con restic que recibe la contraseña y el repositorio como credenciales separadas. Cifra la URL del repositorio con el mismo comando bajo el nombre <code>restic-repository</code>.</p>
+<pre><code class="hljs language-ini"><span class="hljs-section">[Unit]</span>
+<span class="hljs-attr">Description</span>=Encrypted Restic backup
+<span class="hljs-attr">Wants</span>=network-<span class="hljs-literal">on</span>line.target
+<span class="hljs-attr">After</span>=network-<span class="hljs-literal">on</span>line.target
+
+<span class="hljs-section">[Service]</span>
+<span class="hljs-attr">Type</span>=<span class="hljs-literal">on</span>eshot
+<span class="hljs-attr">User</span>=backup
+<span class="hljs-attr">LoadCredentialEncrypted</span>=restic-password:/etc/credstore.encrypted/restic-password
+<span class="hljs-attr">LoadCredentialEncrypted</span>=restic-repository:/etc/credstore.encrypted/restic-repository
+<span class="hljs-attr">Environment</span>=RESTIC_PASSWORD_FILE=%d/restic-password
+<span class="hljs-attr">Environment</span>=RESTIC_REPOSITORY_FILE=%d/restic-repository
+<span class="hljs-attr">Environment</span>=XDG_CACHE_HOME=/var/cache/restic
+<span class="hljs-attr">CacheDirectory</span>=restic
+<span class="hljs-attr">ExecStart</span>=/usr/bin/restic backup /home /etc
+<span class="hljs-attr">ProtectSystem</span>=strict
+<span class="hljs-attr">ProtectHome</span>=read-<span class="hljs-literal">on</span>ly
+<span class="hljs-attr">PrivateTmp</span>=<span class="hljs-literal">yes</span>
+<span class="hljs-attr">NoNewPrivileges</span>=<span class="hljs-literal">yes</span>
+CapabilityBoundingSet=</code></pre>
+<p><code>%d</code> se expande al directorio de credenciales, así que a los programas solo hay que indicarles la ruta de cada archivo. En un script, usa <code>$CREDENTIALS_DIRECTORY</code> en su lugar. Restic lee las rutas desde sus variables de entorno <code>_FILE</code>.</p>
+<p>La forma explícita <code>name:/path</code> hace que la unidad falle si falta el archivo cifrado. También existe una forma abreviada, <code>LoadCredentialEncrypted=restic-password</code>, que busca un archivo con ese nombre en <code>/etc/credstore.encrypted/</code>, <code>/run/credstore.encrypted/</code> y <code>/usr/lib/credstore.encrypted/</code>. Es cómoda, pero una credencial ausente ahí no es fatal, así que para secretos sin los que la unidad no puede funcionar, la ruta explícita es más segura.</p>
+<p>Para un solo secreto y una unidad pequeña, <code>SetCredentialEncrypted=</code> incrusta el texto cifrado directamente en el archivo de la unidad:</p>
+<pre><code class="hljs language-bash">systemd-ask-password -n <span class="hljs-string">&quot;API token: &quot;</span> | \
+  <span class="hljs-built_in">sudo</span> systemd-creds encrypt --name=api-token \
+    --with-key=auto --tpm2-pcrs=7 -p - -</code></pre>
+<p>Pega la línea <code>SetCredentialEncrypted=api-token: ...</code> resultante en <code>[Service]</code>. Los archivos de unidad son legibles por todo el mundo, pero el texto cifrado se puede exponer ahí sin riesgo; sigue vinculado a la máquina, al TPM y al nombre de la credencial. La desventaja es que el archivo de unidad y sus diffs se llenan de Base64, así que para varios secretos o secretos que rotan con frecuencia los archivos <code>LoadCredentialEncrypted=</code> separados son más fáciles de gestionar.</p>
+<p>Si un secreto se usa en una unidad de usuario, cífralo con <code>--user</code> (o <code>--uid=</code>) y colócalo en <code>~/.config/credstore.encrypted/</code>. Las credenciales cifradas para el gestor del sistema no las puede descifrar un gestor de usuario, y viceversa.</p>
+<p>Para probar una unidad, recarga systemd y arráncala:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> systemctl daemon-reload
+<span class="hljs-built_in">sudo</span> systemctl start restic-backup.service
+<span class="hljs-built_in">sudo</span> journalctl -u restic-backup.service</code></pre>
+<p>Dentro de un servicio en ejecución, <code>systemd-creds list</code> muestra el nombre, tamaño y estado del almacén de respaldo de cada credencial (<code>secure</code> significa respaldado en memoria). <code>systemd-creds cat &lt;name&gt;</code> imprime su contenido ahí, lo que resulta útil para depurar un script envoltorio sin tocar el archivo cifrado en disco.</p>
+<p>Comprueba la versión de systemd en servidores antiguos. systemd-creds llegó en la 250, el cifrado de credenciales de usuario en la 256, y la 262 fija las credenciales a la clave raíz de almacenamiento del TPM para defenderse de ataques de interposición al TPM.</p>
+<h2 id="contra-qu-protege-esto">Contra qué protege esto</h2>
+<blockquote><p><strong>Esto protege los secretos en reposo. Un ladrón que robe el portátil entero aún puede arrancarlo con normalidad, así que el cifrado de disco y el control de acceso del firmware se encargan de ese caso.</strong></p></blockquote>
+<h3 id="cubierto">Cubierto</h3>
+<ul><li><strong>Robo de disco y copias de seguridad sin conexión.</strong> Los secretos en <code>/etc</code>, copias de seguridad, instantáneas y repositorios de configuración están cifrados. Un disco copiado a otra máquina no se puede descifrar porque el TPM no está allí.</li><li><strong>Manipulación del arranque.</strong> Secure Boot rechaza gestores de arranque y kernels sin firmar. Con <code>--tpm2-pcrs=7</code>, el TPM se niega a desellar cuando Secure Boot está desactivado o sus claves son distintas.</li><li><strong>Un kernel o UKI distinto.</strong> Valores fijos de PCR 11 o una política de PCR firmada restringen el desellado al kernel, initrd y línea de comandos que compilaste.</li><li><strong>Aislamiento de servicios.</strong> Cada unidad recibe solo las credenciales que declara, en un directorio respaldado en memoria mientras se ejecuta. El texto plano no está en su entorno, archivo de unidad ni tabla de procesos.</li></ul>
+<h3 id="no-cubierto">No cubierto</h3>
+<p>Un dispositivo robado que arranca con normalidad aún tiene el TPM, la cadena de arranque firmada y los valores de PCR coincidentes, así que <code>systemd-creds</code> descifra para cualquiera que entre en el SO. Root en un sistema en ejecución puede descifrar todas las credenciales y leer el directorio de credenciales de cualquier unidad. Un usuario de servicio comprometido puede leer las credenciales de esa unidad. El sondeo del bus del TPM, el firmware malicioso y las claves privadas robadas de sbctl o de PCR quedan fuera de este modelo de amenazas.</p>
+<p>Dos capas cubren los riesgos restantes de robo del dispositivo:</p>
+<ul><li><strong>Cifrado de disco completo LUKS2.</strong> Cifra root, swap y cualquier partición de datos con una frase de contraseña robusta. Si desbloqueas automáticamente LUKS2 con el TPM, exige un PIN (<code>systemd-cryptenroll --tpm2-with-pin=yes</code>) o mantén la petición de frase de contraseña. El desbloqueo automático solo con TPM y sin PIN permite que un portátil robado arranque solo y expone los datos.</li><li><strong>Contraseña de administrador de BIOS/UEFI.</strong> Define la contraseña de supervisor del firmware y mantén el orden de arranque en el disco interno. Esto impide que alguien desactive Secure Boot, reemplace sus claves o arranque otro SO desde USB. Es control de acceso, no cifrado, y en algunas placas un reinicio de CMOS o un reflasheo del firmware lo borra.</li></ul>
+<h3 id="contrapartidas-operativas">Contrapartidas operativas</h3>
+<p>Cambiar las claves de Secure Boot, actualizar dbx o desactivar Secure Boot cambia PCR 7, y las credenciales cifradas contra el valor antiguo dejan de descifrarse; volver a cifrarlas requiere el secreto original, así que guarda el original en un gestor de contraseñas. Limpiar el TPM o restablecer el firmware puede destruir la raíz de sellado del TPM, haciendo irrecuperables las credenciales cifradas con TPM. Si usas <code>--with-key=auto</code> y pierdes <code>/var/lib/systemd/credential.secret</code> o reinstalas el SO sin conservarlo, las credenciales también quedan irrecuperables. Si quieres que las credenciales sobrevivan a una reinstalación del SO y dependan solo del TPM y la política de arranque, usa <code>--with-key=tpm2</code> explícitamente. Las actualizaciones del kernel rompen los vínculos fijos de PCR 11, por eso merece la pena configurar una política de PCR firmada una vez. Las credenciales están limitadas a 1 MB por unidad, así que resérvalas para contraseñas, tokens y claves.</p>
+<h2 id="conclusi-n">Conclusión</h2>
+<p>Poner en marcha una cadena funcional lleva una tarde la primera vez: inscribe tus propias claves de Secure Boot con <code>sbctl</code>, firma la UKI y systemd-boot, verifica con <code>sbctl verify</code>, luego cifra secretos con <code>systemd-creds</code> usando <code>--tpm2-pcrs=7</code> y, opcionalmente, una política de PCR 11 firmada. Pásalos a las unidades con <code>LoadCredentialEncrypted=</code> o incrusta los pequeños con <code>SetCredentialEncrypted=</code>, y el servicio lee un archivo desde <code>$CREDENTIALS_DIRECTORY</code>.</p>
+<p>No hay ningún demonio ni almacén de secretos adicional. Los secretos permanecen cifrados en copias de seguridad y gestión de configuración, y el texto plano solo existe mientras se ejecuta el servicio que lo necesita.</p>
+    </div>
+    <div class="tags"><a href="/es/blog/#/tag/Linux" class="tag-pill">Linux</a> <a href="/es/blog/#/tag/systemd" class="tag-pill">systemd</a> <a href="/es/blog/#/tag/TPM" class="tag-pill">TPM</a> <a href="/es/blog/#/tag/Secure%20Boot" class="tag-pill">Secure Boot</a> <a href="/es/blog/#/tag/sbctl" class="tag-pill">sbctl</a> <a href="/es/blog/#/tag/Security" class="tag-pill">Security</a></div>
+    <nav class="back-link">
+      <a href="/es/blog/">← Volver al blog</a>
+    </nav>
+      </div>
+    </div>
+  </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
+  <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
+</body>
+</html>

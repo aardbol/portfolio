@@ -2,7 +2,7 @@
   const html = document.documentElement;
   const STORAGE_KEY = 'theme';
   const ICONS = { light: '\u2600', dark: '\u263D' };
-  const LABELS = { light: 'Light', dark: 'Dark' };
+  const DEFAULT_LABELS = { light: 'Light', dark: 'Dark', toggle: 'Toggle theme' };
 
   let saved = localStorage.getItem(STORAGE_KEY);
   let current = saved === 'light' || saved === 'dark' ? saved : null;
@@ -30,8 +30,15 @@
   function updateButtons() {
     document.querySelectorAll('.theme-toggle').forEach(btn => {
       const m = effective();
+      const dataset = btn.dataset || {};
+      const labels = {
+        light: dataset.lightLabel || DEFAULT_LABELS.light,
+        dark: dataset.darkLabel || DEFAULT_LABELS.dark,
+        toggle: dataset.toggleLabel || DEFAULT_LABELS.toggle,
+      };
       btn.textContent = ICONS[m];
-      btn.title = `Theme: ${LABELS[m]} — click to toggle`;
+      btn.title = `${labels.toggle}: ${labels[m]}`;
+      btn.setAttribute('aria-label', labels.toggle);
     });
   }
 

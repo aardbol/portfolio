@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
+  <title>Geheimen versleutelen met systemd-creds, TPM2 en Secure Boot — aardbol.dev</title>
+  <meta name="description" content="Geheimen op Linuxservers belanden meestal in plaintext env-bestanden of unitbestanden. systemd-creds versleutelt ze in rust, verzegeld met de TPM2 en optioneel met Secure Boot-PCR's. Stel Secure Boot in met sbctl, bind er je credentials aan en geef ze alleen aan systemd-units wanneer de service start.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/systemd-creds-tpm-secure-boot/">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
+</head>
+<body class="post-page">
+  <header>
+    <nav class="site-nav">
+      <a href="/nl/">Projecten</a>
+      <a href="/nl/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Licht" data-dark-label="Donker" data-toggle-label="Thema wisselen" aria-label="Thema wisselen"></button>
+    </nav>
+<nav class="lang-switch" aria-label="Taal">
+    <a href="/blog/posts/systemd-creds-tpm-secure-boot/" data-lang="en">EN</a>
+    <a href="/nl/blog/posts/systemd-creds-tpm-secure-boot/" data-lang="nl" aria-current="page" class="active">NL</a>
+    <a href="/es/blog/posts/systemd-creds-tpm-secure-boot/" data-lang="es">ES</a>
+</nav>
+    <div class="post-meta"><time datetime="2026-12-22">2026-12-22</time></div>
+    <h1>Geheimen versleutelen met systemd-creds, TPM2 en Secure Boot</h1>
+    <p class="post-lede">Geheimen op Linuxservers belanden meestal in plaintext env-bestanden of unitbestanden. systemd-creds versleutelt ze in rust, verzegeld met de TPM2 en optioneel met Secure Boot-PCR's. Stel Secure Boot in met sbctl, bind er je credentials aan en geef ze alleen aan systemd-units wanneer de service start.</p>
+  </header>
+  <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Inhoud</h2>
+<ul><li><a href="#secure-boot-instellen-met-sbctl">Secure Boot instellen met sbctl</a><ul><li><a href="#maak-je-eigen-sleutels-aan">Maak je eigen sleutels aan</a></li><li><a href="#onderteken-de-bootketen">Onderteken de bootketen</a></li><li><a href="#secure-boot-inschakelen">Secure Boot inschakelen</a></li></ul></li><li><a href="#hoe-systemd-creds-werkt">Hoe systemd-creds werkt</a></li><li><a href="#een-geheim-versleutelen">Een geheim versleutelen</a><ul><li><a href="#optioneel-de-uki-vastpinnen-zonder-bij-updates-te-breken">Optioneel: de UKI vastpinnen zonder bij updates te breken</a></li></ul></li><li><a href="#credentials-doorgeven-aan-een-systemd-unit">Credentials doorgeven aan een systemd-unit</a></li><li><a href="#waartegen-dit-beschermt">Waartegen dit beschermt</a><ul><li><a href="#gedekt">Gedekt</a></li><li><a href="#niet-gedekt">Niet gedekt</a></li><li><a href="#operationele-afwegingen">Operationele afwegingen</a></li></ul></li><li><a href="#afronden">Afronden</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
+    <div class="blog-content">
+<p>De meeste services halen hun geheimen nog steeds uit een plaintext-bestand: <code>/etc/restic/env</code>, <code>EnvironmentFile=</code> in een unit of, erger nog, ingebakken in de containerimage. Permissies houden andere gebruikers buiten, maar het geheim staat nog steeds in back-ups, disksnapshots en configuratierepositories. Een gestolen schijf legt alles bloot.</p>
+<p><code>systemd-creds</code> neemt een andere aanpak. Het versleutelt een credential met AES256-GCM met een sleutel die is afgeleid van de TPM2-chip van de machine, een bestand dat alleen root kan lezen op de OS-installatie, of beide. De ciphertext kun je veilig in <code>/etc</code>, back-ups en configuratiebeheer bewaren. systemd ontsleutelt hem wanneer de unit start en geeft de service een alleen-lezen bestand in een geheugengebaseerde map.</p>
+<p>TPM-versleuteling op zich is niet gebonden aan de bootketen. Tenzij je een PCR-beleid toevoegt, kan elk OS dat op dezelfde machine wordt gestart de TPM vragen om de credential te ontsleutelen. Daar komt Secure Boot om de hoek: onderteken de bootketen, bind de credential aan het Secure Boot-beleid in PCR 7 en pin eventueel de exacte unified kernel image (UKI) via PCR 11 of een ondertekend PCR-beleid.</p>
+<p>Deze walkthrough volgt mijn setup: Arch Linux, systemd-boot met een UKI, <code>sbctl</code> voor Secure Boot en systemd 262. De systemd-creds-onderdelen werken op elke distributie met systemd 250+; alleen de boot- en UKI-stappen moeten worden aangepast. Commando's die <code>/etc</code>, EFI-variabelen of TPM-apparaten aanraken, vereisen root.</p>
+<h2 id="secure-boot-instellen-met-sbctl">Secure Boot instellen met sbctl</h2>
+<p><code>sbctl</code> maakt je eigen PK-, KEK- en db-sleutels aan, schrijft ze in de firmware in, ondertekent EFI-binaries en onthoudt welke bestanden zijn ondertekend zodat ze na updates opnieuw worden ondertekend.</p>
+<p>Begin met controleren wat de machine momenteel heeft:</p>
+<pre><code class="hljs language-bash">bootctl status
+sbctl status
+systemd-analyze has-tpm2</code></pre>
+<p><code>bootctl status</code> zou UEFI-firmware moeten tonen, <code>TPM2 Support: yes</code> en dat je een UKI start vanuit <code>/EFI/Linux/</code>. <code>sbctl status</code> toont de status van Secure Boot en Setup Mode. <code>systemd-analyze has-tpm2</code> zou <code>yes</code> moeten printen gevolgd door de beschikbare TPM-functies.</p>
+<p>Voordat je aan sleutels komt: houd een rescue-USB bij de hand, zorg dat je in de firmware-instellingen kunt komen en Secure Boot kunt uitschakelen, en maak een back-up van de sleutels nadat je ze hebt aangemaakt. Als de machine Windows BitLocker gebruikt, sla dan de BitLocker-herstellingssleutel op. Als root wordt ontgrendeld via een TPM2 PCR 7-beleid, dan verandert het vervangen van de Secure Boot-sleutels PCR 7, dus je moet de LUKS-sleutel daarna opnieuw inschrijven.</p>
+<h3 id="maak-je-eigen-sleutels-aan">Maak je eigen sleutels aan</h3>
+<p>Herstart in de firmware-instellingen en verwijder de bestaande Secure Boot-sleutels of kies de optie om Setup Mode in te gaan. Op sommige moederborden heet dit "Reset to Setup Mode" of "Delete all Secure Boot variables". Herstart daarna en bevestig:</p>
+<pre><code class="hljs language-bash">sbctl status</code></pre>
+<p>Het zou <code>Setup Mode: Enabled</code> en <code>Secure Boot: Disabled</code> moeten melden. Maak nu de sleutels aan en schrijf ze in:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl create-keys
+<span class="hljs-built_in">sudo</span> sbctl enroll-keys --microsoft --firmware-builtin</code></pre>
+<p><code>create-keys</code> schrijft de PK-, KEK- en db-sleutels naar <code>/var/lib/sbctl/keys</code>. Kopieer die map naar een veilige, versleutelde en indien mogelijk offline locatie. Je hebt die sleutels nodig om toekomstige kernels en bootloader-updates te ondertekenen, en als je ze verliest moet je een nieuwe set inschrijven.</p>
+<p>Beide vlaggen zijn optioneel. <code>--microsoft</code> voegt de UEFI-certificaten van Microsoft toe aan de trusted stores, en <code>--firmware-builtin</code> kopieert de OEM-certificaten die standaard in de firmware zitten. Het bovenstaande commando behoudt beide, een conservatieve keuze. Zonder beide vlaggen is alleen je eigen sleutel vertrouwd, dus alles wat door Microsoft of een OEM is ondertekend kan de validatie falen: option ROMs (GPU-firmware, netwerk-boot-ROMs, RAID-controllers, docks) die de firmware uitvoert voordat Linux start, Windows dual boot, en sommige firmware-updates of hersteltools van leveranciers. Kernel-drivers <code>amdgpu</code> of <code>i915</code> zijn niet afhankelijk van certificaten; ze laden nadat de kernel is opgestart.</p>
+<p>Beide vlaggen weglaten geeft een strenger trustmodel. Als je geen Windows hebt, geen discrete GPU voor de weergave op zijn option ROM vertrouwt en firmware-updates alleen met jouw sleutels werken, is dat prima. De tussenoptie is alleen <code>--microsoft</code>, of het inschrijven van afzonderlijke option-ROM-hashes uit het TPM-eventlog.</p>
+<p>Op sommige firmware zijn de bestaande efivar-bestanden onveranderlijk en weigert sbctl ze te overschrijven. Het print de paden, en <code>chattr -i</code> op die bestanden laat de inschrijving verdergaan. Dat staat los van de vlaggen hierboven; het komt alleen voor wanneer de firmware de oude KEK of db behoudt nadat je Setup Mode bent binnengegaan.</p>
+<h3 id="onderteken-de-bootketen">Onderteken de bootketen</h3>
+<p>De UKI bevat de kernel en initrd, dus onderteken hem en sla hem op in de sbctl-database:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl sign -s /boot/EFI/Linux/arch-linux.efi</code></pre>
+<p>Als je een fallback-UKI of meer kernels hebt, onderteken die dan ook. Het pakket <code>sbctl</code> bevat een pacman-hook (<code>zz-sbctl.hook</code>) die <code>sbctl sign-all</code> uitvoert wanneer upgrades kernels, EFI-binaries of <code>/boot</code> raken, waardoor opnieuw gebouwde UKI's na een kernelupdate opnieuw worden ondertekend.</p>
+<p>systemd-boot is ook een EFI-binary en heeft een geldige handtekening nodig. De kopie op de ESP direct ondertekenen gaat stuk wanneer <code>systemd-boot-update.service</code> hem vervangt, dus onderteken de kopie in <code>/usr/lib</code> en laat bootctl de ondertekende versie kopiëren:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl sign -s \
+  -o /usr/lib/systemd/boot/efi/systemd-bootx64.efi.signed \
+  /usr/lib/systemd/boot/efi/systemd-bootx64.efi
+<span class="hljs-built_in">sudo</span> bootctl update
+<span class="hljs-built_in">sudo</span> systemctl <span class="hljs-built_in">enable</span> --now systemd-boot-update.service</code></pre>
+<p>Op Arch is <code>systemd-boot-update.service</code> meestal al ingeschakeld. Die draait <code>bootctl update</code> bij het opstarten, wat de <code>.signed</code>-binary naar de ESP kopieert.</p>
+<p>Als er andere EFI-tools op de ESP staan, zoals memtest of een EFI-shell, onderteken die dan ook. Controleer daarna:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> sbctl verify</code></pre>
+<p>Elk bestand dat deel uitmaakt van het opstartpad zou als ondertekend moeten worden weergegeven. De pacman-hook draait alleen bij pakkettransacties. Na het handmatig uitvoeren van <code>sudo mkinitcpio -P</code> moet je zelf <code>sudo sbctl sign-all</code> draaien.</p>
+<h3 id="secure-boot-inschakelen">Secure Boot inschakelen</h3>
+<p>Herstart in de firmware-instellingen en schakel Secure Boot in, en start daarna normaal op. Controleer daarna:</p>
+<pre><code class="hljs language-bash">sbctl status
+bootctl status</code></pre>
+<p><code>sbctl status</code> zou <code>Setup Mode: Disabled</code> en <code>Secure Boot: Enabled</code> moeten tonen. <code>bootctl status</code> zou <code>Secure Boot: enabled (user)</code> en <code>Measured UKI: yes</code> moeten zeggen. Als de machine niet opstart, schakel Secure Boot uit in de firmware-instellingen en herstel de vorige sleutels; de rescue-USB is er voor dat geval.</p>
+<h2 id="hoe-systemd-creds-werkt">Hoe systemd-creds werkt</h2>
+<p>Versleutelde credentials worden gemaakt met <code>systemd-creds encrypt</code>. De uitvoer is Base64-gecodeerde ciphertext, zowel geverifieerd als versleuteld. De credentialnaam zit er ook in, dus een credential die als <code>restic-password</code> is versleuteld kan niet worden hernoemd en als <code>api-token</code> worden gebruikt.</p>
+<p>Welke sleutel de ciphertext beschermt, kies je met <code>--with-key=</code>:</p>
+<ul><li><code>host</code> gebruikt <code>/var/lib/systemd/credential.secret</code>, een willekeurige sleutel die alleen root kan lezen op de OS-installatie. Het werkt zonder TPM, maar een volledige kopie van de schijf en dat bestand kan elders worden ontsleuteld.</li><li><code>tpm2</code> leidt de sleutel af in de TPM2-chip en seal hem aan de storage root key van de TPM. De credential kan alleen op die machine worden ontsleuteld en er is geen hostsleutel nodig. Dit is ook de modus die vanuit de initrd kan worden gebruikt.</li><li><code>host+tpm2</code>, of <code>auto</code> (de standaard), vereist zowel de TPM als de lokale installatie. Op een typisch systeem met een TPM en een persistente <code>/var</code>, kiest <code>auto</code> dit.</li></ul>
+<p>Geen van deze modi bindt ontsleuteling standaard aan de opstartstatus. De optie <code>--tpm2-pcrs=</code> doet dat wel. Zonder die optie wordt het TPM-deel ontsleuteld zonder PCR-controles: elk OS dat op de machine wordt gestart kan de TPM gebruiken en, met toegang tot de hostsleutel, de credential ontsleutelen.</p>
+<p>PCR's zijn de metingsregisters van de TPM. De relevante hier zijn PCR 7, die het Secure Boot-beleid bevat (de ingeschakelde status en de ingeschreven PK-, KEK- en db/dbx-sleutels), en PCR 11, waar systemd-stub de kernel, initrd, commandoregel en andere secties van de UKI in meet. Voeg <code>--tpm2-pcrs=7</code> toe om ontsleuteling te koppelen aan Secure Boot dat aan blijft staan met jouw sleutels. Voeg PCR 11 toe om het te koppelen aan de exacte opgestarte UKI.</p>
+<p>Elke herbouw van de kernel of initrd verandert PCR 11. Vaste waarden (<code>--tpm2-pcrs=7+11</code>) betekenen dat je elk geheim na een kernelupdate opnieuw moet versleutelen. Voor UKI's lost een ondertekend PCR-beleid dat op: de UKI bevat een handtekening over de verwachte PCR 11-waarden, ondertekend met een aparte PCR-sleutel, en systemd-creds accepteert elke meting met een geldige handtekening van de publieke sleutel die je hebt meegegeven. De opgestarte UKI kan na een update veranderen, terwijl de publieke sleutel gelijk blijft.</p>
+<p>Je kunt de huidige waarden en PCR-namen bekijken met:</p>
+<pre><code class="hljs language-bash">systemd-analyze pcrs</code></pre>
+<h2 id="een-geheim-versleutelen">Een geheim versleutelen</h2>
+<p>Maak de versleutelde credentialopslag aan en versleutel een geheim zonder de plaintext naar schijf te schrijven:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> install -d -m 0700 /etc/credstore.encrypted
+<span class="hljs-built_in">umask</span> 077
+systemd-ask-password -n <span class="hljs-string">&quot;Restic password: &quot;</span> | \
+  <span class="hljs-built_in">sudo</span> systemd-creds encrypt --name=restic-password \
+    --with-key=auto --tpm2-pcrs=7 \
+    - /etc/credstore.encrypted/restic-password</code></pre>
+<p>Je hoeft niet eerst <code>sudo systemd-creds setup</code> te draaien; de hostsleutel wordt op verzoek aangemaakt zodra een credential hem voor het eerst nodig heeft. Het bovenstaande commando leest het wachtwoord van de terminal, versleutelt het als de credential <code>restic-password</code> en schrijft de ciphertext naar het bestand met dezelfde naam. Het argument <code>--tpm2-pcrs=7</code> bindt het TPM-beleid aan de Secure Boot-status. Zonder dat zou Secure Boot uitschakelen of een ander OS starten de ontsleuteling niet tegenhouden.</p>
+<p>Controleer dat het ontsleutelt op het huidige, correct opgestarte systeem:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> systemd-creds decrypt /etc/credstore.encrypted/restic-password</code></pre>
+<p>Dit print de plaintext naar je terminal, dus wis het scherm als dat ertoe doet. Je kunt het ook testen zoals een unit het zal gebruiken:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> systemd-run --pipe --<span class="hljs-built_in">wait</span> \
+  -p LoadCredentialEncrypted=restic-password:/etc/credstore.encrypted/restic-password \
+  systemd-creds <span class="hljs-built_in">cat</span> restic-password</code></pre>
+<p>Als je opstart zonder Secure Boot of met andere Secure Boot-sleutels, zouden beide commando's moeten falen omdat PCR 7 niet meer overeenkomt. Als een van beide toch slaagt, werkt de PCR-binding niet zoals verwacht.</p>
+<h3 id="optioneel-de-uki-vastpinnen-zonder-bij-updates-te-breken">Optioneel: de UKI vastpinnen zonder bij updates te breken</h3>
+<p>Sla deze sectie over als binden aan PCR 7 genoeg is. Wil je ook vereisen dat de UKI door jou is gebouwd, voeg dan een ondertekend PCR-beleid op PCR 11 toe. Installeer op Arch <code>systemd-ukify</code>. mkinitcpio geeft het maken van de UKI automatisch over aan ukify zodra die is geïnstalleerd en geeft <code>/etc/kernel/uki.conf</code> eraan door.</p>
+<p>Genereer een apart PCR-ondertekeningssleutelpaar:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> ukify genkey \
+  --pcr-private-key=/etc/systemd/tpm2-pcr-private-key.pem \
+  --pcr-public-key=/etc/systemd/tpm2-pcr-public-key.pem</code></pre>
+<p>Voeg het ondertekeningsbeleid toe aan <code>/etc/kernel/uki.conf</code>:</p>
+<pre><code class="hljs language-ini"><span class="hljs-section">[UKI]</span>
+<span class="hljs-attr">PCRPKey</span>=/etc/systemd/tpm2-pcr-public-key.pem
+
+<span class="hljs-section">[PCRSignature:system]</span>
+<span class="hljs-attr">PCRPrivateKey</span>=/etc/systemd/tpm2-pcr-private-key.pem
+<span class="hljs-attr">PCRPublicKey</span>=/etc/systemd/tpm2-pcr-public-key.pem</code></pre>
+<p>Zet <code>SecureBootPrivateKey</code> of <code>SecureBootCertificate</code> niet in dit bestand wanneer je <code>sbctl</code> gebruikt; sbctl ondertekent de voltooide UKI met zijn eigen db-sleutel. Bouw opnieuw en onderteken opnieuw, en controleer dan of de UKI de beleidssecties bevat:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> mkinitcpio -P
+<span class="hljs-built_in">sudo</span> sbctl sign-all
+ukify inspect /boot/EFI/Linux/arch-linux.efi</code></pre>
+<p>De uitvoer zou de secties <code>.pcrsig</code> en <code>.pcrpkey</code> moeten tonen. Die secties zorgen ervoor dat systemd-stub de handtekening en de publieke sleutel bij het opstarten in <code>/run/systemd/tpm2-pcr-signature.json</code> en <code>/run/systemd/tpm2-pcr-public-key.pem</code> plaatst.</p>
+<p>Versleutel de credential opnieuw met het ondertekende beleid en PCR 7:</p>
+<pre><code class="hljs language-bash">systemd-ask-password -n <span class="hljs-string">&quot;Restic password: &quot;</span> | \
+  <span class="hljs-built_in">sudo</span> systemd-creds encrypt --name=restic-password \
+    --with-key=auto --tpm2-pcrs=7 \
+    --tpm2-public-key=/etc/systemd/tpm2-pcr-public-key.pem \
+    --tpm2-public-key-pcrs=11 \
+    - /etc/credstore.encrypted/restic-password</code></pre>
+<p>Als de publieke sleutel op de standaardlocatie <code>/etc/systemd/tpm2-pcr-public-key.pem</code> staat, vindt systemd hem automatisch, en PCR 11 is de standaard voor ondertekende beleidsregels.</p>
+<p>De privésleutel van de PCR is nu net zo gevoelig als de sbctl-sleutels. Wie hem heeft, kan metingen voor een aangepaste UKI ondertekenen en de credential ontgrendelen. Zorg dat alleen root hem kan lezen, maak er een back-up van samen met de sbctl-sleutels, of verplaats hem naar een hardwaretoken via de OpenSSL-signingprovider-ondersteuning van ukify.</p>
+<h2 id="credentials-doorgeven-aan-een-systemd-unit">Credentials doorgeven aan een systemd-unit</h2>
+<p>In een unit laad je de versleutelde credential met <code>LoadCredentialEncrypted=</code> in de sectie <code>[Service]</code>. systemd ontsleutelt hem als de manager (root) en maakt dan een alleen-lezen, geheugengebaseerde kopie voor het serviceproces, eigendom van de servicegebruiker met modus <code>0400</code>, beschikbaar op <code>$CREDENTIALS_DIRECTORY/&lt;name&gt;</code>. De map wordt verwijderd wanneer de service stopt. De service heeft nooit toegang nodig tot de TPM, de hostsleutel of de ciphertext.</p>
+<p>Hier is een restic-back-upunit die zijn wachtwoord en repository als aparte credentials ontvangt. Versleutel de repository-URL met hetzelfde commando onder de naam <code>restic-repository</code>.</p>
+<pre><code class="hljs language-ini"><span class="hljs-section">[Unit]</span>
+<span class="hljs-attr">Description</span>=Encrypted Restic backup
+<span class="hljs-attr">Wants</span>=network-<span class="hljs-literal">on</span>line.target
+<span class="hljs-attr">After</span>=network-<span class="hljs-literal">on</span>line.target
+
+<span class="hljs-section">[Service]</span>
+<span class="hljs-attr">Type</span>=<span class="hljs-literal">on</span>eshot
+<span class="hljs-attr">User</span>=backup
+<span class="hljs-attr">LoadCredentialEncrypted</span>=restic-password:/etc/credstore.encrypted/restic-password
+<span class="hljs-attr">LoadCredentialEncrypted</span>=restic-repository:/etc/credstore.encrypted/restic-repository
+<span class="hljs-attr">Environment</span>=RESTIC_PASSWORD_FILE=%d/restic-password
+<span class="hljs-attr">Environment</span>=RESTIC_REPOSITORY_FILE=%d/restic-repository
+<span class="hljs-attr">Environment</span>=XDG_CACHE_HOME=/var/cache/restic
+<span class="hljs-attr">CacheDirectory</span>=restic
+<span class="hljs-attr">ExecStart</span>=/usr/bin/restic backup /home /etc
+<span class="hljs-attr">ProtectSystem</span>=strict
+<span class="hljs-attr">ProtectHome</span>=read-<span class="hljs-literal">on</span>ly
+<span class="hljs-attr">PrivateTmp</span>=<span class="hljs-literal">yes</span>
+<span class="hljs-attr">NoNewPrivileges</span>=<span class="hljs-literal">yes</span>
+CapabilityBoundingSet=</code></pre>
+<p><code>%d</code> wordt uitgebreid naar de credentials-map, dus de programma's hoeven alleen het pad naar elk bestand te krijgen. In een script gebruik je in plaats daarvan <code>$CREDENTIALS_DIRECTORY</code>. Restic leest de paden uit zijn <code>_FILE</code>-omgevingsvariabelen.</p>
+<p>De expliciete vorm <code>name:/path</code> laat de unit falen wanneer een versleuteld bestand ontbreekt. Er is ook een verkorte vorm, <code>LoadCredentialEncrypted=restic-password</code>, die in <code>/etc/credstore.encrypted/</code>, <code>/run/credstore.encrypted/</code> en <code>/usr/lib/credstore.encrypted/</code> zoekt naar een bestand met die naam. Dat is handig, maar een ontbrekende credential is daar niet fataal, dus voor geheimen die de unit echt nodig heeft is het expliciete pad veiliger.</p>
+<p>Voor één geheim en een kleine unit sluit <code>SetCredentialEncrypted=</code> de ciphertext rechtstreeks in het unitbestand in:</p>
+<pre><code class="hljs language-bash">systemd-ask-password -n <span class="hljs-string">&quot;API token: &quot;</span> | \
+  <span class="hljs-built_in">sudo</span> systemd-creds encrypt --name=api-token \
+    --with-key=auto --tpm2-pcrs=7 -p - -</code></pre>
+<p>Plak de resulterende regel <code>SetCredentialEncrypted=api-token: ...</code> in <code>[Service]</code>. Unitbestanden zijn voor iedereen leesbaar, maar ciphertext kun je daar veilig blootstellen; hij is nog steeds gebonden aan de machine, de TPM en de credentialnaam. Het nadeel is dat het unitbestand en de diffs vol Base64 raken, dus voor meerdere of regelmatig geroteerde geheimen zijn de aparte <code>LoadCredentialEncrypted=</code>-bestanden makkelijker te beheren.</p>
+<p>Als een geheim in een user-unit wordt gebruikt, versleutel het dan met <code>--user</code> (of <code>--uid=</code>) en zet het onder <code>~/.config/credstore.encrypted/</code>. Credentials die voor de system manager zijn versleuteld, kunnen niet door een user manager worden ontsleuteld, en andersom ook niet.</p>
+<p>Om een unit te testen, herlaad systemd en start hem:</p>
+<pre><code class="hljs language-bash"><span class="hljs-built_in">sudo</span> systemctl daemon-reload
+<span class="hljs-built_in">sudo</span> systemctl start restic-backup.service
+<span class="hljs-built_in">sudo</span> journalctl -u restic-backup.service</code></pre>
+<p>Binnen een draaiende service toont <code>systemd-creds list</code> de naam, de grootte en de opslagstatus van elke credential (<code>secure</code> betekent geheugengebaseerd). <code>systemd-creds cat &lt;name&gt;</code> print daar de inhoud, wat handig is om een wrapper-script te debuggen zonder het versleutelde bestand op schijf aan te raken.</p>
+<p>Controleer de systemd-versie op oudere servers. systemd-creds kwam in 250, versleuteling van user-credentials in 256, en 262 pint credentials aan de storage root key van de TPM om TPM-interposer-aanvallen af te weren.</p>
+<h2 id="waartegen-dit-beschermt">Waartegen dit beschermt</h2>
+<blockquote><p><strong>Dit beschermt geheimen in rust. Een dief die de hele laptop steelt kan hem nog steeds normaal opstarten, dus schijfversleuteling en toegangsbeheer in de firmware regelen dat geval.</strong></p></blockquote>
+<h3 id="gedekt">Gedekt</h3>
+<ul><li><strong>Diefstal van schijf of back-up offline.</strong> Geheimen in <code>/etc</code>, back-ups, snapshots en configuratierepositories staan als ciphertext. Een schijf die naar een andere machine wordt gekopieerd kan niet worden ontsleuteld omdat de TPM daar niet is.</li><li><strong>Manipulatie van de bootketen.</strong> Secure Boot weigert niet-ondertekende bootloaders en kernels. Met <code>--tpm2-pcrs=7</code> weigert de TPM te ontsleutelen wanneer Secure Boot uit staat of de sleutels afwijken.</li><li><strong>Een andere kernel of UKI.</strong> Vaste PCR 11-waarden of een ondertekend PCR-beleid beperken het ontsleutelen tot de kernel, initrd en commandoregel die jij hebt gebouwd.</li><li><strong>Service-isolatie.</strong> Elke unit krijgt alleen de credentials die hij declareert, in een geheugengebaseerde map zolang hij draait. De plaintext staat niet in zijn omgeving, unitbestand of procestabel.</li></ul>
+<h3 id="niet-gedekt">Niet gedekt</h3>
+<p>Een gestolen apparaat start nog steeds normaal op wanneer de TPM intact is, de bootketen ondertekend is en de PCR-waarden kloppen, dus <code>systemd-creds</code> ontsleutelt voor iedereen die het OS binnenkomt. Root in een draaiend systeem kan elke credential ontsleutelen en de credentials-map van elke unit lezen. Een gecompromitteerde servicegebruiker kan de credentials van die unit lezen. TPM-busprobes, kwaadaardige firmware en gestolen sbctl- of PCR-privésleutels vallen buiten het dreigingsmodel.</p>
+<p>Twee lagen dekken de resterende risico's bij diefstal van het apparaat af:</p>
+<ul><li><strong>Volledige schijfversleuteling met LUKS2.</strong> Versleutel de root-, swap- en eventuele datapartities met een sterk wachtwoord. Als je LUKS2 automatisch ontgrendelt met de TPM, vereis dan een PIN (<code>systemd-cryptenroll --tpm2-with-pin=yes</code>) of houd de wachtwoordprompt. Alleen-TPM-auto-unlock zonder PIN laat een gestolen laptop zichzelf opstarten en legt de gegevens bloot.</li><li><strong>BIOS/UEFI-beheerderswachtwoord.</strong> Stel een supervisor-wachtwoord voor de firmware in en houd de opstartvolgorde op de interne schijf. Dat voorkomt dat iemand Secure Boot uitschakelt, de sleutels vervangt of een ander OS vanaf USB start. Het is toegangsbeheer, geen versleuteling, en op sommige moederborden wist een CMOS-reset of firmware-reflash het.</li></ul>
+<h3 id="operationele-afwegingen">Operationele afwegingen</h3>
+<p>Secure Boot-sleutels wijzigen, dbx bijwerken of Secure Boot uitschakelen verandert PCR 7, en credentials die tegen de oude waarde zijn versleuteld, ontsleutelen niet meer; opnieuw versleutelen vereist het oorspronkelijke geheim, dus bewaar het origineel in een wachtwoordmanager. De TPM wissen of de firmware resetten kan de sealing root van de TPM vernietigen, waardoor met de TPM versleutelde credentials onherstelbaar worden. Als je <code>--with-key=auto</code> gebruikt en <code>/var/lib/systemd/credential.secret</code> verliest of het OS opnieuw installeert zonder dat bestand te bewaren, worden de credentials ook onherstelbaar. Wil je credentials die een herinstallatie van het OS overleven en alleen van de TPM en het bootbeleid afhangen, gebruik dan expliciet <code>--with-key=tpm2</code>. Kernelupdates breken vaste PCR 11-bindingen, daarom is het de moeite waard om het ondertekende PCR-beleid één keer in te richten. Credentials zijn beperkt tot 1 MB per unit, dus houd ze beperkt tot wachtwoorden, tokens en sleutels.</p>
+<h2 id="afronden">Afronden</h2>
+<p>Een werkende keten opzetten kost de eerste keer een middag: schrijf je eigen Secure Boot-sleutels in met <code>sbctl</code>, onderteken de UKI en systemd-boot, controleer met <code>sbctl verify</code> en versleutel daarna geheimen met <code>systemd-creds</code> met <code>--tpm2-pcrs=7</code> en eventueel een ondertekend PCR 11-beleid. Geef ze door aan units met <code>LoadCredentialEncrypted=</code> of sluit kleine geheimen in met <code>SetCredentialEncrypted=</code>, en de service leest een bestand uit <code>$CREDENTIALS_DIRECTORY</code>.</p>
+<p>Er is geen extra daemon of geheimenopslag bij betrokken. Geheimen blijven versleuteld in back-ups en configuratiebeheer, en de plaintext bestaat alleen zolang de service die ze nodig heeft draait.</p>
+    </div>
+    <div class="tags"><a href="/nl/blog/#/tag/Linux" class="tag-pill">Linux</a> <a href="/nl/blog/#/tag/systemd" class="tag-pill">systemd</a> <a href="/nl/blog/#/tag/TPM" class="tag-pill">TPM</a> <a href="/nl/blog/#/tag/Secure%20Boot" class="tag-pill">Secure Boot</a> <a href="/nl/blog/#/tag/sbctl" class="tag-pill">sbctl</a> <a href="/nl/blog/#/tag/Security" class="tag-pill">Security</a></div>
+    <nav class="back-link">
+      <a href="/nl/blog/">← Terug naar blog</a>
+    </nav>
+      </div>
+    </div>
+  </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
+  <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
+</body>
+</html>
