@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
+  <title>Eigen cloudservers koppelen aan UpCloud Managed Kubernetes — aardbol.dev</title>
+  <meta name="description" content="UpCloud Kubernetes Service (UKS) biedt een beheerd control plane. Je kunt echter ook losse cloudservers direct koppelen, buiten het mechanisme van nodegroepen. Zo werkt het.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
+</head>
+<body class="post-page">
+  <header>
+    <nav class="site-nav">
+      <a href="/nl/">Projecten</a>
+      <a href="/nl/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Licht" data-dark-label="Donker" data-toggle-label="Thema wisselen" aria-label="Thema wisselen"></button>
+    </nav>
+<nav class="lang-switch" aria-label="Taal">
+    <a href="/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="en">EN</a>
+    <a href="/nl/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="nl" aria-current="page" class="active">NL</a>
+    <a href="/es/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="es">ES</a>
+</nav>
+    <div class="post-meta"><time datetime="2026-06-22">2026-06-22</time></div>
+    <h1>Eigen cloudservers koppelen aan UpCloud Managed Kubernetes</h1>
+    <p class="post-lede">UpCloud Kubernetes Service (UKS) biedt een beheerd control plane. Je kunt echter ook losse cloudservers direct koppelen, buiten het mechanisme van nodegroepen. Zo werkt het.</p>
+  </header>
+  <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Inhoud</h2>
+<ul><li><a href="#waarom-zou-je-dit-doen">Waarom zou je dit doen?</a></li><li><a href="#hoe-het-werkt">Hoe het werkt</a></li><li><a href="#de-test">De test</a><ul><li><a href="#test-1-alleen-een-openbaar-netwerk-gebruiken">Test 1: alleen een openbaar netwerk gebruiken</a></li><li><a href="#test-2-het-priv-uks-netwerk-koppelen">Test 2: het privé-UKS-netwerk koppelen</a></li></ul></li><li><a href="#stap-voor-stap">Stap voor stap</a><ul><li><a href="#1-kubelet-clientcertificaat-genereren-handmatige-csr">1. Kubelet-clientcertificaat genereren (handmatige CSR)</a></li><li><a href="#2-cluster-ca-extraheren-en-certificaten-coderen">2. Cluster-CA extraheren en certificaten coderen</a></li><li><a href="#3-cloud-init-script-opslaan-voor-gebruik-bij-het-aanmaken-van-de-vm">3. Cloud-init-script opslaan voor gebruik bij het aanmaken van de VM</a></li><li><a href="#4-uks-netwerk-uuid-vinden">4. UKS-netwerk-UUID vinden</a></li><li><a href="#5-de-vm-aanmaken">5. De VM aanmaken</a></li><li><a href="#6-verifi-ren">6. Verifiëren</a></li></ul></li><li><a href="#opmerkingen">Opmerkingen</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
+    <div class="blog-content">
+<p>UpCloud Kubernetes Service (UKS) biedt een beheerd control plane. Je schaalt capaciteit via nodegroepen met de UKS-API. Maar je kunt ook afzonderlijke cloudservers direct koppelen, buiten het mechanisme van nodegroepen.</p>
+<p>Ik heb dit end-to-end getest op een UKS 1.35-cluster.</p>
+<h2 id="waarom-zou-je-dit-doen">Waarom zou je dit doen?</h2>
+<p>Tools zoals Karpenter hebben deze mogelijkheid nodig. Karpenter voorziet servers één voor één en kiest per workload het meest kostenefficiënte plan. Zonder de mogelijkheid om willekeurige VM's te koppelen, kan Karpenter niet met UKS werken.</p>
+<p>En ook gewoon omdat het een leuk experiment is.</p>
+<h2 id="hoe-het-werkt">Hoe het werkt</h2>
+<p>Maak een VM aan met <code>POST /server</code>, koppel deze aan het privénetwerk van het cluster en start kubelet direct met <code>--cloud-provider=external</code>. De VM registreert zich bij het control plane zodra kubelet start. Cilium implementeert zijn DaemonSet op de node en pods worden binnen een minuut of twee gepland.</p>
+<p>De belangrijkste vereiste: de VM moet in dezelfde regio als het cluster staan. Privénetwerken van UpCloud UKS SDN lopen niet over regio's heen. Een VM in <code>fi-hel1</code> kan niet deelnemen aan een privénetwerk in <code>de-fra1</code>.</p>
+<h2 id="de-test">De test</h2>
+<p>Ik heb twee tests gedraaid op een UKS 1.35-cluster met Cilium CNI en twee bestaande nodes.</p>
+<h3 id="test-1-alleen-een-openbaar-netwerk-gebruiken">Test 1: alleen een openbaar netwerk gebruiken</h3>
+<p>Ik heb een CLOUDNATIVE-1xCPU-4GB-VM aangemaakt met de UpCloud K8s 1.35-template, met alleen public- en utility-interfaces. Het cloud-init-script voerde <code>kubeadm join</code> uit tegen het openbare API-serverendpoint.</p>
+<p>De node registreerde zich wel, wat zichtbaar was in <code>kubectl get nodes</code>, maar bleef <code>NotReady</code>. Het interne endpoint van de API-server (<code>:6443</code>) was van buiten het UKS-netwerk niet bereikbaar, en Cilium kon het control plane niet bereiken om te initialiseren.</p>
+<h3 id="test-2-het-priv-uks-netwerk-koppelen">Test 2: het privé-UKS-netwerk koppelen</h3>
+<p>Ik heb een tweede VM aangemaakt met de UpCloud K8s 1.35-template. Dit keer heb ik deze aan het privénetwerk van het cluster (<code>10.0.0.0/24</code>) gekoppeld met <code>--network "type=private,network=&lt;uks-network-uuid&gt;"</code>.</p>
+<p>Het cloud-init-script schreef de kubelet-certificaat- en configuratiebestanden, en startte daarna kubelet direct met <code>--cloud-provider=external</code> en <code>--register-with-taints=node.cluster.x-k8s.io/uninitialized:NoSchedule</code> tegen het interne API-serverendpoint (<code>:6443</code>). Het interne endpoint was onmiddellijk bereikbaar via het privénetwerk.</p>
+<p>Binnen 90 seconden bereikte de node de status <code>Ready</code>, met Cilium geïmplementeerd:</p>
+<pre><code class="hljs language-bash">NAME               STATUS   ROLES    VERSION   AGE
+custom-worker-01   Ready    &lt;none&gt;   v1.35.6   3m15s</code></pre>
+<p>Ik heb een nginx-pod gepland en de connectiviteit geverifieerd.</p>
+<h2 id="stap-voor-stap">Stap voor stap</h2>
+<h3 id="1-kubelet-clientcertificaat-genereren-handmatige-csr">1. Kubelet-clientcertificaat genereren (handmatige CSR)</h3>
+<p>UKS schakelt authenticatie met bootstrap-tokens niet in, dus een token voor <code>kubeadm join</code> werkt niet. Genereer in plaats daarvan een kubelet-clientcertificaat op je beheermachine:</p>
+<pre><code class="hljs language-bash">NODE_NAME=<span class="hljs-string">&quot;custom-worker-01&quot;</span>
+openssl genrsa -out /tmp/kubelet-client.key 2048
+openssl req -new -key /tmp/kubelet-client.key \
+  -subj <span class="hljs-string">&quot;/CN=system:node:<span class="hljs-variable">${NODE_NAME}</span>/O=system:nodes&quot;</span> \
+  | <span class="hljs-built_in">base64</span> -w0 &gt; /tmp/csr.b64
+
+CSR_B64=$(<span class="hljs-built_in">cat</span> /tmp/csr.b64)
+<span class="hljs-built_in">cat</span> &lt;&lt;<span class="hljs-string">EOF | kubectl create -f -
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: kubelet-${NODE_NAME}
+spec:
+  request: ${CSR_B64}
+  signerName: kubernetes.io/kube-apiserver-client-kubelet
+  usages:
+  - digital signature
+  - key encipherment
+  - client auth
+EOF</span>
+
+<span class="hljs-built_in">sleep</span> 3
+kubectl get csr kubelet-<span class="hljs-variable">${NODE_NAME}</span> \
+  -o jsonpath=<span class="hljs-string">&#x27;{.status.certificate}&#x27;</span> | <span class="hljs-built_in">base64</span> -d &gt; /tmp/kubelet-client.crt
+
+<span class="hljs-comment"># Combine cert + key into one file (UKS convention)</span>
+<span class="hljs-built_in">cat</span> /tmp/kubelet-client.crt /tmp/kubelet-client.key &gt; /tmp/kubelet-client.pem</code></pre>
+<h3 id="2-cluster-ca-extraheren-en-certificaten-coderen">2. Cluster-CA extraheren en certificaten coderen</h3>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># Extract the cluster CA</span>
+kubectl config view --minify --raw \
+  -o jsonpath=<span class="hljs-string">&#x27;{.clusters[0].cluster.certificate-authority-data}&#x27;</span> \
+  | <span class="hljs-built_in">base64</span> -d &gt; /tmp/ca.crt
+
+<span class="hljs-comment"># Base64-encode for embedding in cloud-init</span>
+CA_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/ca.crt)
+CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-client.pem)
+<span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;CA_B64: <span class="hljs-variable">${CA_B64}</span>&quot;</span>
+<span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;CERT_B64: <span class="hljs-variable">${CERT_B64}</span>&quot;</span></code></pre>
+<h3 id="3-cloud-init-script-opslaan-voor-gebruik-bij-het-aanmaken-van-de-vm">3. Cloud-init-script opslaan voor gebruik bij het aanmaken van de VM</h3>
+<p>Vervang <code>&lt;CA_B64&gt;</code> en <code>&lt;CERT_B64&gt;</code> door de waarden uit stap 2. Vervang <code>&lt;INTERNAL_API_ENDPOINT&gt;</code> door de hostnaam van de interne API-server en <code>&lt;NODE_NAME&gt;</code> door de beoogde nodenaam (deze moet overeenkomen met de hostnaam van de UpCloud-VM).</p>
+<pre><code class="hljs language-yaml"><span class="hljs-comment">#cloud-config</span>
+
+<span class="hljs-attr">write_files:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/etc/kubernetes/pki/ca.crt</span>
+    <span class="hljs-attr">encoding:</span> <span class="hljs-string">base64</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">&lt;CA_B64&gt;</span>
+
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/var/lib/kubelet/pki/kubelet-client-current.pem</span>
+    <span class="hljs-attr">encoding:</span> <span class="hljs-string">base64</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">&lt;CERT_B64&gt;</span>
+    <span class="hljs-attr">permissions:</span> <span class="hljs-string">&quot;0600&quot;</span>
+
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/etc/kubernetes/kubelet.conf</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">|
+      apiVersion: v1
+      kind: Config
+      clusters:
+      - cluster:
+          certificate-authority: /etc/kubernetes/pki/ca.crt
+          server: https://&lt;INTERNAL_API_ENDPOINT&gt;:6443
+        name: default-cluster
+      contexts:
+      - context:
+          cluster: default-cluster
+          namespace: default
+          user: default-auth
+        name: default-context
+      current-context: default-context
+      users:
+      - name: default-auth
+        user:
+          client-certificate: /var/lib/kubelet/pki/kubelet-client-current.pem
+          client-key: /var/lib/kubelet/pki/kubelet-client-current.pem
+</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/var/lib/kubelet/config.yaml</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">|
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      authentication:
+        anonymous:
+          enabled: false
+        webhook:
+          cacheTTL: 0s
+          enabled: true
+        x509:
+          clientCAFile: /etc/kubernetes/pki/ca.crt
+      authorization:
+        mode: Webhook
+        webhook:
+          cacheAuthorizedTTL: 0s
+          cacheUnauthorizedTTL: 0s
+      cgroupDriver: systemd
+      clusterDNS:
+      - 10.96.0.10
+      clusterDomain: cluster.local
+      containerRuntimeEndpoint: unix:///var/run/containerd/containerd.sock
+      healthzBindAddress: 127.0.0.1
+      healthzPort: 10248
+      imageGCHighThresholdPercent: 85
+      logging:
+        verbosity: 0
+      resolvConf: /run/systemd/resolve/resolv.conf
+      rotateCertificates: true
+      staticPodPath: /etc/kubernetes/manifests
+</span>
+<span class="hljs-attr">runcmd:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-string">mkdir</span> <span class="hljs-string">-p</span> <span class="hljs-string">/etc/kubernetes/pki</span> <span class="hljs-string">/var/lib/kubelet/pki</span> <span class="hljs-string">/etc/kubernetes/manifests</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-string">systemctl</span> <span class="hljs-string">daemon-reload</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-string">&gt;
+    kubelet \
+      --kubeconfig=/etc/kubernetes/kubelet.conf \
+      --config=/var/lib/kubelet/config.yaml \
+      --hostname-override=&lt;NODE_NAME&gt; \
+      --address=&lt;VM_PRIVATE_IP&gt; \
+      --cloud-provider=external \
+      --register-with-taints=node.cluster.x-k8s.io/uninitialized:NoSchedule \
+      --cgroup-driver=systemd</span></code></pre>
+<h3 id="4-uks-netwerk-uuid-vinden">4. UKS-netwerk-UUID vinden</h3>
+<pre><code class="hljs language-bash">upctl kubernetes show &lt;cluster-name&gt;</code></pre>
+<p>Zoek naar <code>Network UUID</code> in de uitvoer. Of haal het op uit een bestaande node:</p>
+<pre><code class="hljs language-bash">kubectl get node &lt;existing-node&gt; -o jsonpath=<span class="hljs-string">&#x27;{.metadata.annotations}&#x27;</span> | grep upcloud-vm-private-nw-uuid</code></pre>
+<h3 id="5-de-vm-aanmaken">5. De VM aanmaken</h3>
+<pre><code class="hljs language-bash">upctl server create \
+  --zone de-fra1 \
+  --hostname custom-worker-01 \
+  --title <span class="hljs-string">&quot;custom-worker-01&quot;</span> \
+  --plan <span class="hljs-string">&quot;CLOUDNATIVE-1xCPU-4GB&quot;</span> \
+  --os <span class="hljs-string">&quot;01000000-0000-4000-8000-000160150100&quot;</span> \
+  --ssh-keys ~/.ssh/id_ed25519.pub \
+  --network <span class="hljs-string">&quot;type=public&quot;</span> \
+  --network <span class="hljs-string">&quot;type=utility&quot;</span> \
+  --network <span class="hljs-string">&quot;type=private,network=&lt;uks-network-uuid&gt;&quot;</span> \
+  --enable-metadata \
+  --user-data <span class="hljs-string">&quot;<span class="hljs-subst">$(cat cloud-init.yaml)</span>&quot;</span> \
+  --<span class="hljs-built_in">wait</span></code></pre>
+<p>Je zone moet overeenkomen met de zone van het cluster. Gebruik de UpCloud K8s-template-UUID (<code>01000000-0000-4000-8000-000160150100</code>) voor <code>--os</code>. De <code>--hostname</code> moet overeenkomen met de <code>&lt;NODE_NAME&gt;</code> die je in de CSR en het cloud-init-script hebt gebruikt — de UKS CCM koppelt nodes aan VM's op basis van hostnaam.</p>
+<h3 id="6-verifi-ren">6. Verifiëren</h3>
+<pre><code class="hljs language-bash">kubectl get nodes -o wide</code></pre>
+<h2 id="opmerkingen">Opmerkingen</h2>
+<ol><li><strong>Je VM moet dezelfde regio hebben als het cluster.</strong> SDN-privénetwerken zijn regio-gebonden. Koppelingen tussen regio's zijn niet mogelijk.</li><li><strong>De API-serverpoort verschilt per context.</strong> Het interne endpoint luistert op <code>6443</code>. De openbare load balancer gebruikt <code>7443</code>. VM's op het privénetwerk moeten <code>6443</code> gebruiken.</li><li><strong>De CA-hash in de ConfigMap <code>cluster-info</code> klopt mogelijk niet.</strong> Ik heb de werkelijke certhash uit de API-server gehaald: <code>openssl s_client -connect &lt;host&gt;:6443 &lt;/dev/null 2&gt;/dev/null | openssl x509 -pubkey -noout | sha256sum</code>.</li><li><strong>Debian zet CNI-plugins op de verkeerde plek.</strong> Kubelet zoekt in <code>/usr/lib/cni</code>. Cilium installeert naar <code>/opt/cni/bin</code>. De UpCloud K8s-template regelt dit met een symlink. Gebruik je een gewone Debian-template, voeg dan <code>ln -sf /opt/cni/bin /usr/lib/cni</code> toe aan cloud-init.</li><li><strong>Stel <code>--node-ip</code> niet in.</strong> Met <code>--cloud-provider=external</code> regelt de CCM de node-IP's. Handmatig <code>--node-ip</code> instellen interfereert met de initialisatie van de CCM. De vlag <code>--address</code> in het script bepaalt welk IP kubelet bindt (het privé-SDN-IP). Controleer de interfacenummering door <code>ip addr</code> uit te voeren op een bestaande UKS-node — <code>eth3</code> is gebruikelijk, maar kan verschillen.</li><li><strong>Bootstrap-tokens werken niet.</strong> UKS schakelt <code>--enable-bootstrap-token-auth</code> niet in op de API-server, en kubeadm v1.35 heeft een JWS-retry-loopbug. Gebruik daarom de bovenstaande certificaatmethode op basis van een CSR in plaats van <code>kubeadm join</code>.</li></ol>
+    </div>
+    <div class="tags"><a href="/nl/blog/#/tag/Kubernetes" class="tag-pill">Kubernetes</a> <a href="/nl/blog/#/tag/UpCloud" class="tag-pill">UpCloud</a> <a href="/nl/blog/#/tag/cloud-init" class="tag-pill">cloud-init</a> <a href="/nl/blog/#/tag/Networking" class="tag-pill">Networking</a> <a href="/nl/blog/#/tag/Cilium" class="tag-pill">Cilium</a></div>
+    <nav class="back-link">
+      <a href="/nl/blog/">← Terug naar blog</a>
+    </nav>
+      </div>
+    </div>
+  </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
+  <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
+</body>
+</html>

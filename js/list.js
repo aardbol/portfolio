@@ -1,6 +1,24 @@
+const DEFAULT_UI = {
+  filterByTag: 'Filter by tag',
+  filterNotice: 'Showing {plural} tagged "{tag}".',
+  clearFilter: 'Clear filter',
+  noMatch: 'No {plural} match this tag.',
+  pageNotFound: 'Page not found.',
+  errorLoading: 'Error loading {plural}: {error}',
+};
+
+function formatMessage(template, values) {
+  return String(template ?? '').replace(/\{(tag|plural|error)\}/g, (match, key) =>
+    Object.prototype.hasOwnProperty.call(values, key) ? String(values[key]) : match
+  );
+}
+
 export function initList(config) {
   const content = document.getElementById('content');
   const tagCloud = document.getElementById('tag-cloud');
+  const ui = { ...DEFAULT_UI, ...(config.ui || {}) };
+  const singular = config.singular || 'item';
+  const plural = config.plural || 'items';
   let activeTag = null;
   let items = [];
 
@@ -23,7 +41,9 @@ export function initList(config) {
     } else if (config.extraRoutes && config.extraRoutes[hash]) {
       content.innerHTML = config.extraRoutes[hash];
     } else {
-      content.innerHTML = '<p>Page not found.</p>';
+      const p = document.createElement('p');
+      p.textContent = formatMessage(ui.pageNotFound, { tag: activeTag, plural });
+      content.replaceChildren(p);
     }
   }
 
@@ -38,7 +58,14 @@ export function initList(config) {
     const sortedTags = Object.entries(counts).sort((a, b) => b[1] - a[1]);
     const { h, s } = window.__theme.getAccentHSL();
 
-    const tagsHtml = sortedTags.map(([tag, count]) => {
+    const label = document.createElement('div');
+    label.className = 'tag-label';
+    label.textContent = ui.filterByTag;
+
+    const cloud = document.createElement('div');
+    cloud.className = 'cloud-tags';
+
+    sortedTags.forEach(([tag, count]) => {
       const rank = minCount === maxCount ? 0.5 : (count - minCount) / (maxCount - minCount);
       const size = 0.8 + rank * 0.55;
       const { bgAlpha, lum } = window.__theme.getBubbleVars(rank);
@@ -49,16 +76,16 @@ export function initList(config) {
         ? `font-size:${size.toFixed(2)}rem`
         : `font-size:${size.toFixed(2)}rem;background:hsl(${h},${s}%,${(90 - rank * 15).toFixed(0)}%,${bgAlpha});color:hsl(${h},${s}%,${lum}%)`;
 
-      const label = count === 1 ? config.singular : config.plural;
-      return `<a href="${targetHash}" class="tag${isActive ? ' active' : ''}" style="${inlineStyle}" title="${count} ${label}">${tag}</a>`;
-    }).join('');
+      const a = document.createElement('a');
+      a.href = targetHash;
+      a.className = `tag${isActive ? ' active' : ''}`;
+      a.setAttribute('style', inlineStyle);
+      a.title = `${count} ${count === 1 ? singular : plural}`;
+      a.textContent = tag;
+      cloud.appendChild(a);
+    });
 
-    tagCloud.innerHTML = `
-      <div class="tag-label">Filter by tag</div>
-      <div class="cloud-tags">
-        ${tagsHtml}
-      </div>
-    `;
+    tagCloud.replaceChildren(label, cloud);
   }
 
   function filterCards() {
@@ -86,19 +113,29 @@ export function initList(config) {
       const div = document.createElement('div');
       div.id = 'filter-notice';
       div.className = 'filter-notice';
-      div.append(
-        `Showing ${config.plural} tagged "`,
-        Object.assign(document.createElement('strong'), { textContent: activeTag }),
-        `". `,
-        Object.assign(document.createElement('a'), { href: '#/', textContent: 'Clear filter' }),
-      );
+
+      const values = { tag: activeTag, plural };
+      const parts = String(ui.filterNotice ?? '').split('{tag}');
+      parts.forEach((part, index) => {
+        if (part) div.append(formatMessage(part, values));
+        if (index < parts.length - 1) {
+          const strong = document.createElement('strong');
+          strong.textContent = activeTag;
+          div.append(strong);
+        }
+      });
+
+      const clear = document.createElement('a');
+      clear.href = '#/';
+      clear.textContent = ui.clearFilter;
+      div.append(' ', clear);
       content.insertBefore(div, content.firstChild);
     }
 
     if (activeTag && visible === 0) {
       const noMatch = document.createElement('p');
       noMatch.id = 'no-match';
-      noMatch.textContent = `No ${config.plural} match this tag.`;
+      noMatch.textContent = formatMessage(ui.noMatch, { tag: activeTag, plural });
       content.querySelector(config.listSelector)?.appendChild(noMatch);
     }
   }
@@ -110,7 +147,14 @@ export function initList(config) {
     items = loadData();
     router();
   } catch (err) {
-    content.innerHTML = `<p class="error">Error loading ${config.plural}: ${err.message}</p>`;
+    const p = document.createElement('p');
+    p.className = 'error';
+    p.textContent = formatMessage(ui.errorLoading, {
+      tag: activeTag,
+      plural,
+      error: err.message,
+    });
+    content.replaceChildren(p);
     console.error(err);
   }
 }

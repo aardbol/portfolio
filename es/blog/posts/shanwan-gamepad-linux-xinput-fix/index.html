@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
+  <title>Haz que el mando G-Lab K-Pad Thorium (ShanWan ZD-V+) funcione como mando de Xbox en Linux — aardbol.dev</title>
+  <meta name="description" content="Un mando alámbrico de 20 € atascado en un &quot;modo Android&quot; degradado en Linux parecía un problema de controlador ausente. Una captura con usbmon reveló un error en el descriptor del firmware, y la solución real era mantener pulsada la X al conectarlo. Ahora Amazon Luna funciona correctamente.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/shanwan-gamepad-linux-xinput-fix/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/shanwan-gamepad-linux-xinput-fix/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/shanwan-gamepad-linux-xinput-fix/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/shanwan-gamepad-linux-xinput-fix/">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
+</head>
+<body class="post-page">
+  <header>
+    <nav class="site-nav">
+      <a href="/es/">Proyectos</a>
+      <a href="/es/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Claro" data-dark-label="Oscuro" data-toggle-label="Cambiar tema" aria-label="Cambiar tema"></button>
+    </nav>
+<nav class="lang-switch" aria-label="Idioma">
+    <a href="/blog/posts/shanwan-gamepad-linux-xinput-fix/" data-lang="en">EN</a>
+    <a href="/nl/blog/posts/shanwan-gamepad-linux-xinput-fix/" data-lang="nl">NL</a>
+    <a href="/es/blog/posts/shanwan-gamepad-linux-xinput-fix/" data-lang="es" aria-current="page" class="active">ES</a>
+</nav>
+    <div class="post-meta"><time datetime="2026-11-22">2026-11-22</time></div>
+    <h1>Haz que el mando G-Lab K-Pad Thorium (ShanWan ZD-V+) funcione como mando de Xbox en Linux</h1>
+    <p class="post-lede">Un mando alámbrico de 20 € atascado en un "modo Android" degradado en Linux parecía un problema de controlador ausente. Una captura con usbmon reveló un error en el descriptor del firmware, y la solución real era mantener pulsada la X al conectarlo. Ahora Amazon Luna funciona correctamente.</p>
+  </header>
+  <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Contenido</h2>
+<ul><li><a href="#qu-es-realmente-el-hardware">Qué es realmente el hardware</a></li><li><a href="#qu-ve-linux">Qué ve Linux</a></li><li><a href="#la-prueba-definitiva">La prueba definitiva</a></li><li><a href="#en-busca-del-modo-sano">En busca del modo sano</a></li><li><a href="#la-soluci-n">La solución</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
+    <div class="blog-content">
+<p>Compré un G-Lab K-Pad Thorium, un mando alámbrico de 20 € como máximo. En Windows aparece como mando de Xbox si mantienes pulsado el botón Home. En Linux funcionaba a medias: sin vibración, asignaciones extrañas y el LED de modo atascado en "Android", lo que impedía que funcionara correctamente en Amazon Luna. Mantener pulsado el botón de modo (Home) no servía de nada. El consejo habitual para mandos así es "escribe un controlador", pero no hizo falta.</p>
+<h2 id="qu-es-realmente-el-hardware">Qué es realmente el hardware</h2>
+<p>G-Lab no fabrica el mando. La descarga oficial del "controlador" es un paquete InstallShield que escribe claves de registro de DirectInput e instala dos DLL de force feedback. Sus cadenas revelan el verdadero fabricante (OEM): ShanWan, modelo BM-575S, fabricante USB <code>2563</code>. El Thorium es un ShanWan ZD-V+ en una caja francesa, y la web no menciona Linux como sistema operativo compatible oficialmente.</p>
+<h2 id="qu-ve-linux">Qué ve Linux</h2>
+<p>dmesg cuenta la historia en tres líneas:</p>
+<pre><code class="hljs language-text">usb 3-2: New USB device found, idVendor=2563, idProduct=0575   (PS3/PC Gamepad)
+usbhid 3-2:1.0: can&#x27;t add hid device: -110
+usb 3-2: New USB device found, idVendor=2563, idProduct=0526   (Android Gamepad)</code></pre>
+<p>El mando arranca en modo PC. La sonda HID agota el tiempo de espera. El firmware concluye que el host está roto, se desconecta y vuelve a enumerarse en modo Android. Ese es el modo degradado: su descriptor HID no incluye ningún informe de vibración, los gatillos aparecen como ejes "gas" y "brake", y el botón home se convierte en una tecla del teclado. Una vez que cae en ese modo, ninguna pulsación de botón lo devuelve. Volver a enchufarlo solo provoca que vuelva a él.</p>
+<p>La ArchWiki documenta exactamente este modo alternativo para otras revisiones de ShanWan y prescribe parámetros de arranque <code>usbcore.quirks</code>. Los añadí, comprobé que estaban activos y observé el mismo fallo. Revisión equivocada, solución equivocada.</p>
+<h2 id="la-prueba-definitiva">La prueba definitiva</h2>
+<p>Cargué <code>usbmon</code> y capturé el bus durante una reconexión. La enumeración en modo PC es limpia hasta que se solicita el descriptor del informe:</p>
+<ul><li>El descriptor de configuración anuncia un descriptor de informe HID de <strong>137 bytes</strong>.</li><li>El dispositivo devuelve <strong>97 bytes</strong>, con estado de éxito de USB.</li><li>El <code>usbhid</code> de Linux trata las lecturas cortas como fallos y reintenta, cuatro veces.</li><li>Alrededor de cinco segundos después, el mando se rinde y se desconecta. Los reintentos mueren con él.</li></ul>
+<p>Es un error del firmware: la longitud anunciada no coincide con lo que el mando devuelve. Windows acepta evidentemente los 97 bytes y sigue adelante. Linux insiste en 137 y el temporizador de paciencia del mando se agota durante los reintentos. El <code>-110</code> nunca fue un controlador ausente. Era una carrera entre un bucle de reintentos y un tiempo de espera del firmware.</p>
+<h2 id="en-busca-del-modo-sano">En busca del modo sano</h2>
+<p>En Windows el mando se presenta como controlador de Xbox One, así que el firmware tiene una personalidad XInput funcional. El controlador <code>xpad</code> del kernel ya habla ese protocolo, incluida la vibración, y en Arch es un módulo cargable. La pregunta pasó a ser: ¿cómo decide el mando qué personalidad mostrar?</p>
+<p>Primera sospecha: Windows pide a cada dispositivo el descriptor de cadena <code>0xEE</code> (el descriptor de sistema operativo "MSFT100"). Linux nunca lo hace. Si el mando usaba esa consulta para detectar Windows, podría replicarla. Una pequeña sonda con libusb obtuvo una respuesta vacía. Hipótesis descartada.</p>
+<p>Luego estaban los botones. Un registro anterior mostraba que una pulsación larga de Home provocaba una reenumeración USB completa, así que los botones llegan claramente a la lógica de modo. Probé a mantener pulsados los botones <strong>mientras lo enchufaba</strong>:</p>
+<ul><li><strong>Nada, Home o A</strong>: modo PC y después el modo alternativo habitual.</li><li><strong>B</strong>: modo Android, directamente.</li><li><strong>X</strong>: modo Xbox 360, <code>045e:028e</code>.</li></ul>
+<p>X fuerza XInput. El mando se enumera como controlador de Microsoft Xbox 360 (la cadena del fabricante sigue diciendo SHANWAN), <code>xpad</code> se enlaza al instante y el dispositivo expone ambos sticks, gatillos analógicos independientes, el botón guide y force feedback. Sin modo alternativo ni errores.</p>
+<h2 id="la-soluci-n">La solución</h2>
+<p>Mantén pulsada la X mientras enchufas el mando. Sigue pulsándola unos segundos. Esa es toda la solución. Sin controlador, sin parche del kernel y sin archivo de configuración. Los quirks que añadí por el camino son innecesarios y se pueden eliminar.</p>
+    </div>
+    <div class="tags"><a href="/es/blog/#/tag/Linux" class="tag-pill">Linux</a> <a href="/es/blog/#/tag/USB" class="tag-pill">USB</a> <a href="/es/blog/#/tag/HID" class="tag-pill">HID</a> <a href="/es/blog/#/tag/Kernel" class="tag-pill">Kernel</a> <a href="/es/blog/#/tag/Reverse%20Engineering" class="tag-pill">Reverse Engineering</a></div>
+    <nav class="back-link">
+      <a href="/es/blog/">← Volver al blog</a>
+    </nav>
+      </div>
+    </div>
+  </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
+  <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
+</body>
+</html>

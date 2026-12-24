@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
+  <title>Adjuntar servidores en la nube personalizados a UpCloud Managed Kubernetes — aardbol.dev</title>
+  <meta name="description" content="UpCloud Kubernetes Service (UKS) proporciona un plano de control gestionado. Pero también puedes adjuntar servidores en la nube individuales directamente, fuera del mecanismo de node groups. Así es como funciona.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
+</head>
+<body class="post-page">
+  <header>
+    <nav class="site-nav">
+      <a href="/es/">Proyectos</a>
+      <a href="/es/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Claro" data-dark-label="Oscuro" data-toggle-label="Cambiar tema" aria-label="Cambiar tema"></button>
+    </nav>
+<nav class="lang-switch" aria-label="Idioma">
+    <a href="/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="en">EN</a>
+    <a href="/nl/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="nl">NL</a>
+    <a href="/es/blog/posts/attaching-custom-servers-to-upcloud-managed-kubernetes/" data-lang="es" aria-current="page" class="active">ES</a>
+</nav>
+    <div class="post-meta"><time datetime="2026-06-22">2026-06-22</time></div>
+    <h1>Adjuntar servidores en la nube personalizados a UpCloud Managed Kubernetes</h1>
+    <p class="post-lede">UpCloud Kubernetes Service (UKS) proporciona un plano de control gestionado. Pero también puedes adjuntar servidores en la nube individuales directamente, fuera del mecanismo de node groups. Así es como funciona.</p>
+  </header>
+  <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Contenido</h2>
+<ul><li><a href="#por-qu-molestarse">¿Por qué molestarse?</a></li><li><a href="#c-mo-funciona">Cómo funciona</a></li><li><a href="#la-prueba">La prueba</a><ul><li><a href="#prueba-1-solo-con-una-red-p-blica">Prueba 1: solo con una red pública</a></li><li><a href="#prueba-2-adjuntar-la-red-privada-de-uks">Prueba 2: adjuntar la red privada de UKS</a></li></ul></li><li><a href="#paso-a-paso">Paso a paso</a><ul><li><a href="#1-generar-un-certificado-de-cliente-de-kubelet-csr-manual">1. Generar un certificado de cliente de kubelet (CSR manual)</a></li><li><a href="#2-extraer-la-ca-del-cl-ster-y-codificar-los-certificados">2. Extraer la CA del clúster y codificar los certificados</a></li><li><a href="#3-guardar-el-script-de-cloud-init-para-usarlo-al-crear-la-vm">3. Guardar el script de Cloud-Init para usarlo al crear la VM</a></li><li><a href="#4-buscar-el-uuid-de-la-red-de-uks">4. Buscar el UUID de la red de UKS</a></li><li><a href="#5-crear-la-vm">5. Crear la VM</a></li><li><a href="#6-verificar">6. Verificar</a></li></ul></li><li><a href="#notas">Notas</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
+    <div class="blog-content">
+<p>UpCloud Kubernetes Service (UKS) proporciona un plano de control gestionado. Puedes escalar la capacidad mediante node groups a través de la API de UKS. Pero también puedes adjuntar servidores en la nube individuales directamente, fuera del mecanismo de node groups.</p>
+<p>Lo probé de principio a fin en un clúster de UKS 1.35.</p>
+<h2 id="por-qu-molestarse">¿Por qué molestarse?</h2>
+<p>Herramientas como Karpenter necesitan esta capacidad. Karpenter aprovisiona servidores de uno en uno y elige el plan más rentable para cada carga de trabajo. Sin la posibilidad de adjuntar máquinas virtuales arbitrarias, Karpenter no puede funcionar con UKS.</p>
+<p>Y también porque experimentar es divertido.</p>
+<h2 id="c-mo-funciona">Cómo funciona</h2>
+<p>Crea una VM con <code>POST /server</code>, adjúntala a la red privada del clúster e inicia kubelet directamente con <code>--cloud-provider=external</code>. La VM se registra en el plano de control en cuanto arranca kubelet. Cilium despliega su DaemonSet en el nodo y los pods se programan en uno o dos minutos.</p>
+<p>El requisito clave: la VM debe estar en la misma región que el clúster. Las redes privadas SDN de UpCloud UKS no abarcan regiones. Una VM en <code>fi-hel1</code> no puede unirse a una red privada en <code>de-fra1</code>.</p>
+<h2 id="la-prueba">La prueba</h2>
+<p>Realicé dos pruebas en un clúster de UKS 1.35 con Cilium CNI y dos nodos existentes.</p>
+<h3 id="prueba-1-solo-con-una-red-p-blica">Prueba 1: solo con una red pública</h3>
+<p>Creé una VM CLOUDNATIVE-1xCPU-4GB con la plantilla de UpCloud K8s 1.35, solo con interfaces pública y utility. El script de cloud-init ejecutó <code>kubeadm join</code> contra el endpoint público del servidor de API.</p>
+<p>Esto sí registró el nodo, como mostró <code>kubectl get nodes</code>, pero se quedó en <code>NotReady</code>. El endpoint interno del servidor de API (<code>:6443</code>) no era accesible desde fuera de la red de UKS y Cilium no podía llegar al plano de control para inicializarse.</p>
+<h3 id="prueba-2-adjuntar-la-red-privada-de-uks">Prueba 2: adjuntar la red privada de UKS</h3>
+<p>Creé una segunda VM con la plantilla de UpCloud K8s 1.35. Esta vez la adjunté a la red privada del clúster (<code>10.0.0.0/24</code>) usando <code>--network "type=private,network=&lt;uks-network-uuid&gt;"</code>.</p>
+<p>El script de cloud-init escribió el certificado y los archivos de configuración de kubelet, y luego inició kubelet directamente con <code>--cloud-provider=external</code> y <code>--register-with-taints=node.cluster.x-k8s.io/uninitialized:NoSchedule</code> contra el endpoint interno del servidor de API (<code>:6443</code>). El endpoint interno fue accesible de inmediato a través de la red privada.</p>
+<p>En 90 segundos el nodo alcanzó el estado <code>Ready</code>, con Cilium desplegado:</p>
+<pre><code class="hljs language-bash">NAME               STATUS   ROLES    VERSION   AGE
+custom-worker-01   Ready    &lt;none&gt;   v1.35.6   3m15s</code></pre>
+<p>Programé un pod de nginx y verifiqué la conectividad.</p>
+<h2 id="paso-a-paso">Paso a paso</h2>
+<h3 id="1-generar-un-certificado-de-cliente-de-kubelet-csr-manual">1. Generar un certificado de cliente de kubelet (CSR manual)</h3>
+<p>UKS no habilita la autenticación mediante bootstrap tokens, así que <code>kubeadm join</code> con un token no funcionará. En su lugar, genera un certificado de cliente de kubelet en tu máquina de administración:</p>
+<pre><code class="hljs language-bash">NODE_NAME=<span class="hljs-string">&quot;custom-worker-01&quot;</span>
+openssl genrsa -out /tmp/kubelet-client.key 2048
+openssl req -new -key /tmp/kubelet-client.key \
+  -subj <span class="hljs-string">&quot;/CN=system:node:<span class="hljs-variable">${NODE_NAME}</span>/O=system:nodes&quot;</span> \
+  | <span class="hljs-built_in">base64</span> -w0 &gt; /tmp/csr.b64
+
+CSR_B64=$(<span class="hljs-built_in">cat</span> /tmp/csr.b64)
+<span class="hljs-built_in">cat</span> &lt;&lt;<span class="hljs-string">EOF | kubectl create -f -
+apiVersion: certificates.k8s.io/v1
+kind: CertificateSigningRequest
+metadata:
+  name: kubelet-${NODE_NAME}
+spec:
+  request: ${CSR_B64}
+  signerName: kubernetes.io/kube-apiserver-client-kubelet
+  usages:
+  - digital signature
+  - key encipherment
+  - client auth
+EOF</span>
+
+<span class="hljs-built_in">sleep</span> 3
+kubectl get csr kubelet-<span class="hljs-variable">${NODE_NAME}</span> \
+  -o jsonpath=<span class="hljs-string">&#x27;{.status.certificate}&#x27;</span> | <span class="hljs-built_in">base64</span> -d &gt; /tmp/kubelet-client.crt
+
+<span class="hljs-comment"># Combine cert + key into one file (UKS convention)</span>
+<span class="hljs-built_in">cat</span> /tmp/kubelet-client.crt /tmp/kubelet-client.key &gt; /tmp/kubelet-client.pem</code></pre>
+<h3 id="2-extraer-la-ca-del-cl-ster-y-codificar-los-certificados">2. Extraer la CA del clúster y codificar los certificados</h3>
+<pre><code class="hljs language-bash"><span class="hljs-comment"># Extract the cluster CA</span>
+kubectl config view --minify --raw \
+  -o jsonpath=<span class="hljs-string">&#x27;{.clusters[0].cluster.certificate-authority-data}&#x27;</span> \
+  | <span class="hljs-built_in">base64</span> -d &gt; /tmp/ca.crt
+
+<span class="hljs-comment"># Base64-encode for embedding in cloud-init</span>
+CA_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/ca.crt)
+CERT_B64=$(<span class="hljs-built_in">base64</span> -w0 &lt; /tmp/kubelet-client.pem)
+<span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;CA_B64: <span class="hljs-variable">${CA_B64}</span>&quot;</span>
+<span class="hljs-built_in">echo</span> <span class="hljs-string">&quot;CERT_B64: <span class="hljs-variable">${CERT_B64}</span>&quot;</span></code></pre>
+<h3 id="3-guardar-el-script-de-cloud-init-para-usarlo-al-crear-la-vm">3. Guardar el script de Cloud-Init para usarlo al crear la VM</h3>
+<p>Sustituye <code>&lt;CA_B64&gt;</code> y <code>&lt;CERT_B64&gt;</code> por los valores del paso 2. Sustituye <code>&lt;INTERNAL_API_ENDPOINT&gt;</code> por el nombre de host interno del servidor de API y <code>&lt;NODE_NAME&gt;</code> por el nombre de nodo previsto (debe coincidir con el nombre de host de la VM de UpCloud).</p>
+<pre><code class="hljs language-yaml"><span class="hljs-comment">#cloud-config</span>
+
+<span class="hljs-attr">write_files:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/etc/kubernetes/pki/ca.crt</span>
+    <span class="hljs-attr">encoding:</span> <span class="hljs-string">base64</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">&lt;CA_B64&gt;</span>
+
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/var/lib/kubelet/pki/kubelet-client-current.pem</span>
+    <span class="hljs-attr">encoding:</span> <span class="hljs-string">base64</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">&lt;CERT_B64&gt;</span>
+    <span class="hljs-attr">permissions:</span> <span class="hljs-string">&quot;0600&quot;</span>
+
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/etc/kubernetes/kubelet.conf</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">|
+      apiVersion: v1
+      kind: Config
+      clusters:
+      - cluster:
+          certificate-authority: /etc/kubernetes/pki/ca.crt
+          server: https://&lt;INTERNAL_API_ENDPOINT&gt;:6443
+        name: default-cluster
+      contexts:
+      - context:
+          cluster: default-cluster
+          namespace: default
+          user: default-auth
+        name: default-context
+      current-context: default-context
+      users:
+      - name: default-auth
+        user:
+          client-certificate: /var/lib/kubelet/pki/kubelet-client-current.pem
+          client-key: /var/lib/kubelet/pki/kubelet-client-current.pem
+</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">path:</span> <span class="hljs-string">/var/lib/kubelet/config.yaml</span>
+    <span class="hljs-attr">content:</span> <span class="hljs-string">|
+      apiVersion: kubelet.config.k8s.io/v1beta1
+      kind: KubeletConfiguration
+      authentication:
+        anonymous:
+          enabled: false
+        webhook:
+          cacheTTL: 0s
+          enabled: true
+        x509:
+          clientCAFile: /etc/kubernetes/pki/ca.crt
+      authorization:
+        mode: Webhook
+        webhook:
+          cacheAuthorizedTTL: 0s
+          cacheUnauthorizedTTL: 0s
+      cgroupDriver: systemd
+      clusterDNS:
+      - 10.96.0.10
+      clusterDomain: cluster.local
+      containerRuntimeEndpoint: unix:///var/run/containerd/containerd.sock
+      healthzBindAddress: 127.0.0.1
+      healthzPort: 10248
+      imageGCHighThresholdPercent: 85
+      logging:
+        verbosity: 0
+      resolvConf: /run/systemd/resolve/resolv.conf
+      rotateCertificates: true
+      staticPodPath: /etc/kubernetes/manifests
+</span>
+<span class="hljs-attr">runcmd:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-string">mkdir</span> <span class="hljs-string">-p</span> <span class="hljs-string">/etc/kubernetes/pki</span> <span class="hljs-string">/var/lib/kubelet/pki</span> <span class="hljs-string">/etc/kubernetes/manifests</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-string">systemctl</span> <span class="hljs-string">daemon-reload</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-string">&gt;
+    kubelet \
+      --kubeconfig=/etc/kubernetes/kubelet.conf \
+      --config=/var/lib/kubelet/config.yaml \
+      --hostname-override=&lt;NODE_NAME&gt; \
+      --address=&lt;VM_PRIVATE_IP&gt; \
+      --cloud-provider=external \
+      --register-with-taints=node.cluster.x-k8s.io/uninitialized:NoSchedule \
+      --cgroup-driver=systemd</span></code></pre>
+<h3 id="4-buscar-el-uuid-de-la-red-de-uks">4. Buscar el UUID de la red de UKS</h3>
+<pre><code class="hljs language-bash">upctl kubernetes show &lt;cluster-name&gt;</code></pre>
+<p>Busca <code>Network UUID</code> en la salida. O extráelo de un nodo existente:</p>
+<pre><code class="hljs language-bash">kubectl get node &lt;existing-node&gt; -o jsonpath=<span class="hljs-string">&#x27;{.metadata.annotations}&#x27;</span> | grep upcloud-vm-private-nw-uuid</code></pre>
+<h3 id="5-crear-la-vm">5. Crear la VM</h3>
+<pre><code class="hljs language-bash">upctl server create \
+  --zone de-fra1 \
+  --hostname custom-worker-01 \
+  --title <span class="hljs-string">&quot;custom-worker-01&quot;</span> \
+  --plan <span class="hljs-string">&quot;CLOUDNATIVE-1xCPU-4GB&quot;</span> \
+  --os <span class="hljs-string">&quot;01000000-0000-4000-8000-000160150100&quot;</span> \
+  --ssh-keys ~/.ssh/id_ed25519.pub \
+  --network <span class="hljs-string">&quot;type=public&quot;</span> \
+  --network <span class="hljs-string">&quot;type=utility&quot;</span> \
+  --network <span class="hljs-string">&quot;type=private,network=&lt;uks-network-uuid&gt;&quot;</span> \
+  --enable-metadata \
+  --user-data <span class="hljs-string">&quot;<span class="hljs-subst">$(cat cloud-init.yaml)</span>&quot;</span> \
+  --<span class="hljs-built_in">wait</span></code></pre>
+<p>Tu zona debe coincidir con la zona del clúster. Usa el UUID de la plantilla K8s de UpCloud (<code>01000000-0000-4000-8000-000160150100</code>) como <code>--os</code>. El <code>--hostname</code> debe coincidir con <code>&lt;NODE_NAME&gt;</code> usado en la CSR y en el script de cloud-init — el UKS CCM empareja los nodos con las VM por su nombre de host.</p>
+<h3 id="6-verificar">6. Verificar</h3>
+<pre><code class="hljs language-bash">kubectl get nodes -o wide</code></pre>
+<h2 id="notas">Notas</h2>
+<ol><li><strong>Tu VM debe estar en la misma región que el clúster.</strong> Las redes privadas SDN tienen alcance regional. No se pueden adjuntar VM de otra región.</li><li><strong>El puerto del servidor de API cambia según el contexto.</strong> El endpoint interno escucha en <code>6443</code>. El balanceador de carga público usa <code>7443</code>. Las VM de la red privada deben usar <code>6443</code>.</li><li><strong>El hash de la CA en el ConfigMap <code>cluster-info</code> puede no coincidir.</strong> Extraje el hash real del certificado del servidor de API: <code>openssl s_client -connect &lt;host&gt;:6443 &lt;/dev/null 2&gt;/dev/null | openssl x509 -pubkey -noout | sha256sum</code>.</li><li><strong>Debian coloca los plugins de CNI en el lugar equivocado.</strong> Kubelet busca en <code>/usr/lib/cni</code>. Cilium se instala en <code>/opt/cni/bin</code>. La plantilla K8s de UpCloud lo resuelve con un enlace simbólico. Si usas una plantilla Debian simple, añade <code>ln -sf /opt/cni/bin /usr/lib/cni</code> a tu cloud-init.</li><li><strong>No configures <code>--node-ip</code>.</strong> Con <code>--cloud-provider=external</code>, el CCM gestiona las IP de los nodos. Configurar <code>--node-ip</code> manualmente interfiere con la inicialización del CCM. El flag <code>--address</code> del script controla a qué IP se enlaza kubelet (la IP privada de SDN). Confirma la numeración de tu interfaz ejecutando <code>ip addr</code> en un nodo de UKS existente — <code>eth3</code> es lo habitual, pero varía.</li><li><strong>Los bootstrap tokens no funcionarán.</strong> UKS no habilita <code>--enable-bootstrap-token-auth</code> en el servidor de API, y kubeadm v1.35 tiene un bug de bucle de reintentos de JWS. Usa en su lugar el enfoque de certificado basado en CSR descrito arriba, en vez de <code>kubeadm join</code>.</li></ol>
+    </div>
+    <div class="tags"><a href="/es/blog/#/tag/Kubernetes" class="tag-pill">Kubernetes</a> <a href="/es/blog/#/tag/UpCloud" class="tag-pill">UpCloud</a> <a href="/es/blog/#/tag/cloud-init" class="tag-pill">cloud-init</a> <a href="/es/blog/#/tag/Networking" class="tag-pill">Networking</a> <a href="/es/blog/#/tag/Cilium" class="tag-pill">Cilium</a></div>
+    <nav class="back-link">
+      <a href="/es/blog/">← Volver al blog</a>
+    </nav>
+      </div>
+    </div>
+  </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
+  <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
+</body>
+</html>

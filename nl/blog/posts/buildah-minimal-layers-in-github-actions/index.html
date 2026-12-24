@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <script>(function(){var t=localStorage.getItem('theme');if(t==='light'||t==='dark'){document.documentElement.setAttribute('data-theme',t)}else{var d=window.matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.setAttribute('data-theme',d?'dark':'light')}})()</script>
+  <title>Geoptimaliseerde containerimages bouwen met Buildah in GitHub Actions — aardbol.dev</title>
+  <meta name="description" content="Buildah is voorgeïnstalleerd op GitHub's ubuntu-24.04-runners, dus je kunt containerimages bouwen en pushen met gewone shellscripts en zonder externe actions. Hoe buildah from/run/copy/commit werkt, en hoe je het aantal layers en de imagegrootte minimaal houdt, met de buildscripts van opencode-server als echt voorbeeld.">
+  <link rel="alternate" hreflang="en" href="https://aardbol.dev/blog/posts/buildah-minimal-layers-in-github-actions/">
+  <link rel="alternate" hreflang="nl" href="https://aardbol.dev/nl/blog/posts/buildah-minimal-layers-in-github-actions/">
+  <link rel="alternate" hreflang="es" href="https://aardbol.dev/es/blog/posts/buildah-minimal-layers-in-github-actions/">
+  <link rel="alternate" hreflang="x-default" href="https://aardbol.dev/blog/posts/buildah-minimal-layers-in-github-actions/">
+  <link rel="preconnect" href="https://fonts.bunny.net" crossorigin>
+  <link rel="stylesheet" href="https://fonts.bunny.net/css?family=archivo-black:400">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/hljs.css" id="hljs-theme">
+</head>
+<body class="post-page">
+  <header>
+    <nav class="site-nav">
+      <a href="/nl/">Projecten</a>
+      <a href="/nl/blog/" class="active">Blog</a>
+      <button class="theme-toggle" data-light-label="Licht" data-dark-label="Donker" data-toggle-label="Thema wisselen" aria-label="Thema wisselen"></button>
+    </nav>
+<nav class="lang-switch" aria-label="Taal">
+    <a href="/blog/posts/buildah-minimal-layers-in-github-actions/" data-lang="en">EN</a>
+    <a href="/nl/blog/posts/buildah-minimal-layers-in-github-actions/" data-lang="nl" aria-current="page" class="active">NL</a>
+    <a href="/es/blog/posts/buildah-minimal-layers-in-github-actions/" data-lang="es">ES</a>
+</nav>
+    <div class="post-meta"><time datetime="2026-08-12">2026-08-12</time></div>
+    <h1>Geoptimaliseerde containerimages bouwen met Buildah in GitHub Actions</h1>
+    <p class="post-lede">Buildah is voorgeïnstalleerd op GitHub's ubuntu-24.04-runners, dus je kunt containerimages bouwen en pushen met gewone shellscripts en zonder externe actions. Hoe buildah from/run/copy/commit werkt, en hoe je het aantal layers en de imagegrootte minimaal houdt, met de buildscripts van opencode-server als echt voorbeeld.</p>
+  </header>
+  <main>
+    <div class="post-layout">
+      <aside class="toc-sidebar">
+<nav class="toc" aria-label="Table of contents">
+<h2>Inhoud</h2>
+<ul><li><a href="#hoe-buildah-werkt">Hoe Buildah werkt</a></li><li><a href="#waarom-het-aantal-layers-belangrijk-is">Waarom het aantal layers belangrijk is</a></li><li><a href="#echt-voorbeeld-opencode-server">Echt voorbeeld: opencode-server</a><ul><li><a href="#de-werkcontainer-aanmaken">De werkcontainer aanmaken</a></li><li><a href="#aanpassen-in-een-gecontaineriseerde-omgeving">Aanpassen in een gecontaineriseerde omgeving</a></li><li><a href="#committen-en-opruimen">Committen en opruimen</a></li></ul></li><li><a href="#buildah-in-github-actions">Buildah in GitHub Actions</a></li><li><a href="#naar-een-register-pushen">Naar een register pushen</a></li><li><a href="#tips-voor-geoptimaliseerde-minimale-images">Tips voor geoptimaliseerde, minimale images</a></li><li><a href="#tot-slot">Tot slot</a></li></ul>
+</nav>
+      </aside>
+      <div class="post-body">
+    <div class="blog-content">
+<p>Buildah is een daemonloze tool voor het bouwen van OCI- en Docker-containerimages. Anders dan Docker heeft het geen langlopende daemon en werkt het volledig per commando: je maakt een werkcontainer aan, past deze aan met <code>buildah run</code> en <code>buildah copy</code>, en pas wanneer je tevreden bent commit je hem tot een image. Dat maakt het uitstekend geschikt voor CI, en het mooiste is dat je op GitHub Actions niets hoeft te installeren: <strong>buildah is voorgeïnstalleerd op de runner-image <code>ubuntu-24.04</code> van GitHub</strong>, dus je kunt images volledig bouwen en pushen met shellcommando's, zonder third-party actions.</p>
+<p>Deze post laat zien hoe buildah werkt, hoe je het direct in GitHub Actions gebruikt, en hoe je je buildstappen structureert voor zo weinig mogelijk layers en geoptimaliseerde images. De voorbeelden komen uit een echt project, de repository <a href="https://github.com/aardbol/opencode-server">opencode-server</a>, die op deze manier geharde multi-arch OpenCode-servercontainerimages bouwt.</p>
+<h2 id="hoe-buildah-werkt">Hoe Buildah werkt</h2>
+<p>De commandoset van Buildah komt bijna één-op-één overeen met Dockerfile-instructies:</p>
+<pre><code class="hljs language-text">buildah from     → FROM
+buildah run      → RUN
+buildah copy     → COPY
+buildah config   → ENV / CMD / ENTRYPOINT / LABEL / USER / ...
+buildah commit   → (implicit final step)</code></pre>
+<p>Het belangrijkste commando is <code>buildah run</code>. Het voert een proces uit in een gecontaineriseerde omgeving, een mount-namespace bovenop het bestandssysteem van de werkcontainer, zodat elk bestand dat het commando schrijft in de image terechtkomt. Er wordt niets naar de uiteindelijke image geschreven totdat je <code>buildah commit</code> aanroept.</p>
+<p>Een belangrijk verschil met Docker: een werkcontainer verzamelt wijzigingen in één beschrijfbare layer, en <code>buildah run</code> maakt <em>niet</em> bij elke aanroep een snapshot van een nieuwe layer. Layers worden pas aangemaakt wanneer je <code>buildah commit</code> uitvoert (of bouwt vanuit een Dockerfile met <code>buildah bud</code>, waarbij elke <code>RUN</code>/<code>COPY</code>-stap een layer wordt). Met de handmatige <code>from</code>/<code>run</code>/<code>commit</code>-flow heeft het aantal <code>buildah run</code>-aanroepen dus geen invloed op je aantal layers — je krijgt één nieuwe layer per commit.</p>
+<h2 id="waarom-het-aantal-layers-belangrijk-is">Waarom het aantal layers belangrijk is</h2>
+<p>Elke <code>buildah commit</code> produceert een nieuwe layer, en elke <code>RUN</code>/<code>COPY</code>-stap in een <code>buildah bud</code>-Dockerfile-build voegt er één toe. Layers zijn hoe containerregisters en runtimes data delen en cachen, maar meer layers betekent:</p>
+<ul><li>Meer opslag in het register en bij elke pull.</li><li>Grotere, langzamere image-pulls: elke layer moet worden opgehaald en uitgepakt.</li><li>Meer bestandssysteemmetadata om bij het starten van de container te doorlopen.</li></ul>
+<p>Voor zo weinig mogelijk layers heb je twee knoppen:</p>
+<ol><li><strong>Commit één keer.</strong> Doe in de <code>from</code>/<code>run</code>/<code>commit</code>-flow eerst alle aanpassingen en roep <code>buildah commit</code> één keer aan het einde aan.</li><li><strong>Squash bij commit.</strong> <code>buildah commit --squash</code> voegt de hele image samen tot één layer.</li></ol>
+<h2 id="echt-voorbeeld-opencode-server">Echt voorbeeld: opencode-server</h2>
+<p>De repository <a href="https://github.com/aardbol/opencode-server">opencode-server</a> bouwt geharde containerimages voor de <a href="https://opencode.ai">OpenCode</a>-server. Het gebruikt buildah direct vanuit GitHub Actions, met scripts per variant (<code>build-alpine.sh</code>, <code>build-debian.sh</code>) die een gemeenschappelijke buildroutine delen.</p>
+<h3 id="de-werkcontainer-aanmaken">De werkcontainer aanmaken</h3>
+<pre><code class="hljs language-bash">CTR=$(buildah from <span class="hljs-string">&quot;docker.io/<span class="hljs-variable">${BASE_IMAGE}</span>&quot;</span>)</code></pre>
+<p><code>buildah from</code> haalt de basisimage op en geeft je een containerhandle (<code>$CTR</code>). Er draait nog niets; het is alleen een image waarvan de layers zijn gemount voor aanpassingen.</p>
+<h3 id="aanpassen-in-een-gecontaineriseerde-omgeving">Aanpassen in een gecontaineriseerde omgeving</h3>
+<p>De variantscripts installeren pakketten met één <code>buildah run</code>-aanroep. De opschoning (<code>rm -rf /var/lib/apt/lists/*</code>) is toegevoegd om gecachte pakketindexen te verwijderen en zo de uiteindelijke imagegrootte verder te verkleinen.</p>
+<pre><code class="hljs language-bash"><span class="hljs-function"><span class="hljs-title">install_packages</span></span>() {
+  <span class="hljs-built_in">local</span> ctr=<span class="hljs-string">&quot;<span class="hljs-variable">$1</span>&quot;</span>
+  buildah run <span class="hljs-string">&quot;<span class="hljs-variable">${ctr}</span>&quot;</span> -- sh -c <span class="hljs-string">&quot;apt-get update &amp;&amp; \
+    apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl git jq openssh-client pkg-config python3 ripgrep tini unzip xz-utils zip &amp;&amp; \
+    rm -rf /var/lib/apt/lists/*&quot;</span>
+}</code></pre>
+<p>De Alpine-variant is gelijkwaardig maar minimaler:</p>
+<pre><code class="hljs language-bash"><span class="hljs-function"><span class="hljs-title">install_packages</span></span>() {
+  <span class="hljs-built_in">local</span> ctr=<span class="hljs-string">&quot;<span class="hljs-variable">$1</span>&quot;</span>
+  buildah run <span class="hljs-string">&quot;<span class="hljs-variable">${ctr}</span>&quot;</span> -- apk add --no-cache \
+    bash build-base ca-certificates curl git jq openssh-client pkgconf python3 ripgrep tini unzip xz zip
+}</code></pre>
+<p><code>apk add --no-cache</code> slaat de pakketindexcache volledig over, en <code>--no-install-recommends</code> bij apt voorkomt het binnenhalen van onnodige afhankelijkheden. Beide zijn makkelijke winsten voor kleinere images.</p>
+<p>Bestanden en binaries worden naar de werkcontainer gekopieerd. Omdat <code>buildah copy</code> <code>--chown</code> en <code>--chmod</code> ondersteunt (en ontbrekende bovenliggende mappen aanmaakt), kun je eigenaarschap direct bij het kopiëren instellen:</p>
+<pre><code class="hljs language-bash">buildah copy --<span class="hljs-built_in">chown</span> opencode:opencode <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${BINARY}</span>&quot;</span> /usr/local/bin/opencode
+buildah copy --<span class="hljs-built_in">chown</span> opencode:opencode <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> opencode.jsonc <span class="hljs-string">&quot;<span class="hljs-variable">${OPENCODE_CONFIG_DIR}</span>/opencode.jsonc&quot;</span></code></pre>
+<p>Let op: <code>--chown</code> accepteert een naam alleen als de gebruiker/groep bestaat in <code>/etc/passwd</code> en <code>/etc/group</code> van de image; geef anders numerieke ID's mee (<code>--chown 10001:10001</code>), die altijd werken. <code>--chmod</code> verwacht een numerieke modus (bijv. <code>--chmod 0755</code>).</p>
+<p>Vervolgens wordt de imagemetadata ingesteld met <code>buildah config</code> — gebruiker, werkmap, gepubliceerde poort, labels, healthcheck en tot slot het entrypoint:</p>
+<pre><code class="hljs language-bash">buildah config --user opencode <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --workingdir <span class="hljs-string">&quot;<span class="hljs-variable">${OPENCODE_HOME_DIR}</span>&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --port <span class="hljs-string">&quot;4096&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --volume <span class="hljs-string">&quot;<span class="hljs-variable">${OPENCODE_HOME_DIR}</span>&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --healthcheck <span class="hljs-string">&quot;CMD curl -fsS http://localhost:4096/global/health || exit 1&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --label <span class="hljs-string">&quot;org.opencontainers.image.source=https://github.com/aardbol/opencode-server&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --entrypoint <span class="hljs-string">&#x27;[&quot;tini&quot;, &quot;--&quot;, &quot;opencode&quot;]&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span>
+buildah config --cmd <span class="hljs-string">&#x27;[&quot;serve&quot;]&#x27;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span></code></pre>
+<p>Voor het committen wordt de image geverifieerd door de tools in de containeromgeving uit te voeren:</p>
+<pre><code class="hljs language-bash">buildah run <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> -- tini --version &gt;/dev/null || <span class="hljs-built_in">exit</span> 1
+buildah run <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> -- opencode --version &gt;/dev/null || <span class="hljs-built_in">exit</span> 1</code></pre>
+<h3 id="committen-en-opruimen">Committen en opruimen</h3>
+<pre><code class="hljs language-bash">buildah commit --format docker <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">${IMAGE}</span>:<span class="hljs-variable">${IMAGE_TAG}</span>&quot;</span>
+buildah <span class="hljs-built_in">rm</span> <span class="hljs-string">&quot;<span class="hljs-variable">${CTR}</span>&quot;</span></code></pre>
+<p>De container wordt als image gecommit en verwijderd, zodat er een schone staat voor de volgende build overblijft.</p>
+<h2 id="buildah-in-github-actions">Buildah in GitHub Actions</h2>
+<p>Omdat buildah op de runner is meegeleverd, bestaat de hele build gewoon uit één <code>run:</code>-stap. De opencode-server-workflow bouwt een matrix van varianten en architecturen parallel:</p>
+<pre><code class="hljs language-yaml"><span class="hljs-attr">strategy:</span>
+  <span class="hljs-attr">fail-fast:</span> <span class="hljs-literal">false</span>
+  <span class="hljs-attr">matrix:</span>
+    <span class="hljs-attr">include:</span>
+      <span class="hljs-bullet">-</span> <span class="hljs-attr">variant:</span> <span class="hljs-string">alpine</span>
+        <span class="hljs-attr">arch:</span> <span class="hljs-string">amd64</span>
+        <span class="hljs-attr">runner:</span> <span class="hljs-string">ubuntu-24.04</span>
+      <span class="hljs-bullet">-</span> <span class="hljs-attr">variant:</span> <span class="hljs-string">alpine</span>
+        <span class="hljs-attr">arch:</span> <span class="hljs-string">arm64</span>
+        <span class="hljs-attr">runner:</span> <span class="hljs-string">ubuntu-24.04-arm</span>
+      <span class="hljs-bullet">-</span> <span class="hljs-attr">variant:</span> <span class="hljs-string">debian</span>
+        <span class="hljs-attr">arch:</span> <span class="hljs-string">amd64</span>
+        <span class="hljs-attr">runner:</span> <span class="hljs-string">ubuntu-24.04</span>
+      <span class="hljs-bullet">-</span> <span class="hljs-attr">variant:</span> <span class="hljs-string">debian</span>
+        <span class="hljs-attr">arch:</span> <span class="hljs-string">arm64</span>
+        <span class="hljs-attr">runner:</span> <span class="hljs-string">ubuntu-24.04-arm</span>
+
+<span class="hljs-attr">steps:</span>
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">uses:</span> <span class="hljs-string">actions/checkout@v7</span>
+
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">Build</span> <span class="hljs-string">${{</span> <span class="hljs-string">matrix.arch</span> <span class="hljs-string">}}</span> <span class="hljs-string">image</span>
+    <span class="hljs-attr">env:</span>
+      <span class="hljs-attr">OPENCODE_VERSION:</span> <span class="hljs-string">${{</span> <span class="hljs-string">needs.detect.outputs.version</span> <span class="hljs-string">}}</span>
+      <span class="hljs-attr">TARGETARCH:</span> <span class="hljs-string">${{</span> <span class="hljs-string">matrix.arch</span> <span class="hljs-string">}}</span>
+      <span class="hljs-attr">IMAGE_TAG:</span> <span class="hljs-string">${{</span> <span class="hljs-string">steps.tags.outputs.image_tag</span> <span class="hljs-string">}}</span>
+    <span class="hljs-attr">run:</span> <span class="hljs-string">./build-${{</span> <span class="hljs-string">matrix.variant</span> <span class="hljs-string">}}.sh</span>
+
+  <span class="hljs-bullet">-</span> <span class="hljs-attr">name:</span> <span class="hljs-string">Push</span> <span class="hljs-string">${{</span> <span class="hljs-string">matrix.arch</span> <span class="hljs-string">}}</span> <span class="hljs-string">image</span>
+    <span class="hljs-attr">run:</span> <span class="hljs-string">|
+      buildah push &quot;${IMAGE}:${{ steps.tags.outputs.image_tag }}&quot; \
+        &quot;docker://${IMAGE}:${{ steps.tags.outputs.image_tag }}&quot;</span></code></pre>
+<p>Geen <code>setup</code>-stap, geen daemon, geen extra action - gewoon het script. De native <code>ubuntu-24.04-arm</code>-runner maakt echte multi-arch builds eenvoudig.</p>
+<h2 id="naar-een-register-pushen">Naar een register pushen</h2>
+<p><code>buildah push</code> schrijft de image naar een containerregister. Gecombineerd met <code>buildah login</code> regelt het authenticatie zonder speciale tooling:</p>
+<pre><code class="hljs language-bash">buildah login -u <span class="hljs-string">&quot;<span class="hljs-variable">${REGISTRY_USER}</span>&quot;</span> -p <span class="hljs-string">&quot;<span class="hljs-variable">${REGISTRY_PASSWORD}</span>&quot;</span> ghcr.io
+buildah push --format docker <span class="hljs-string">&quot;<span class="hljs-variable">${IMAGE}</span>:<span class="hljs-variable">${IMAGE_TAG}</span>&quot;</span> <span class="hljs-string">&quot;docker://ghcr.io/your-org/your-image:<span class="hljs-variable">${IMAGE_TAG}</span>&quot;</span></code></pre>
+<p>Voor multi-arch images push je elke architectuur naar een eigen tag en combineer je ze tot een manifestlijst met <code>buildah manifest</code>, of gebruik je een speciale action als je het liever niet script.</p>
+<h2 id="tips-voor-geoptimaliseerde-minimale-images">Tips voor geoptimaliseerde, minimale images</h2>
+<ul><li><strong>Ruim pakketcaches op vóór het committen.</strong> <code>rm -rf /var/lib/apt/lists/*</code> en <code>apk add --no-cache</code> houden caches buiten de gecommitte layer, en dat is wat de image daadwerkelijk kleiner maakt.</li><li><strong>Commit één keer, aan het einde.</strong> Elke <code>buildah commit</code> voegt een layer toe, dus vermijd het committen van tussenliggende staten in de handmatige workflow.</li><li><strong>Gebruik <code>--squash</code> bij commit</strong> om één layer af te dwingen wanneer je het absolute minimum wilt: <code>buildah commit --squash "${CTR}" "${IMAGE}:${TAG}"</code>.</li><li><strong>Geef de voorkeur aan <code>apk add --no-cache</code> en <code>apt-get --no-install-recommends</code></strong> om caches en onnodige afhankelijkheden over te slaan.</li><li><strong>Verifieer in de container</strong> met <code>buildah run</code> vóór het committen. Dat vangt kapotte installaties tijdens de build af, niet pas bij de deploy.</li><li><strong>Stel eigenaarschap in bij het kopiëren, niet met een aparte <code>chown</code>-run.</strong> <code>buildah copy --chown</code> / <code>--chmod</code> regelt het in één stap en maakt bovenliggende mappen automatisch aan. Dit is alleen voor efficiëntie, omdat het geen aparte layer toevoegt.</li><li><strong>Stel onveranderlijke metadata als laatste in</strong> (<code>buildah config</code> voegt geen bestandssysteemlayer toe), zodat je labels kunt bijwerken zonder layers opnieuw aan te maken.</li><li><strong>Pin basisimages</strong> (bijv. <code>alpine:3.23</code>, <code>debian:13.6-slim</code>) en bouw in CI volgens een schema om beveiligingsupdates automatisch op te pikken.</li></ul>
+<h2 id="tot-slot">Tot slot</h2>
+<p>Buildah geeft je een daemonloze, scriptbare manier om containerimages te bouwen die natuurlijk past bij GitHub Actions. Omdat het op de runner is voorgeïnstalleerd, hoef je niets te installeren en ben je niet afhankelijk van third-party actions — alleen shellscripts die <code>buildah from</code> gebruiken, aanpassen met <code>buildah run</code> en committen met <code>buildah commit</code>.</p>
+<p>Door aan het einde één keer te committen, pakketcaches in de container op te ruimen en te squashen wanneer het ertoe doet, houd je het aantal layers en de imagegroottes laag. De repository <a href="https://github.com/aardbol/opencode-server">opencode-server</a> is een werkende referentie-implementatie: geharde, multi-arch, minimale images die volledig met buildah in GitHub Actions zijn gebouwd.</p>
+    </div>
+    <div class="tags"><a href="/nl/blog/#/tag/Buildah" class="tag-pill">Buildah</a> <a href="/nl/blog/#/tag/Containers" class="tag-pill">Containers</a> <a href="/nl/blog/#/tag/GitHub%20Actions" class="tag-pill">GitHub Actions</a> <a href="/nl/blog/#/tag/CI%2FCD" class="tag-pill">CI/CD</a> <a href="/nl/blog/#/tag/Docker" class="tag-pill">Docker</a></div>
+    <nav class="back-link">
+      <a href="/nl/blog/">← Terug naar blog</a>
+    </nav>
+      </div>
+    </div>
+  </main>
+  <button class="go-to-toc" type="button" aria-label="Back to table of contents">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+  </button>
+  <footer><p><a href="https://github.com/aardbol" target="_blank" rel="noopener" class="icon-link"><svg height="14" width="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"></path></svg>github.com/aardbol</a></p></footer>
+  <script src="/js/theme.js"></script>
+  <script src="/js/lang.js"></script>
+  <script src="/js/toc.js"></script>
+</body>
+</html>
